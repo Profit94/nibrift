@@ -1,0 +1,10 @@
+# llama.cpp SIMD baseline = x86-64-v3 (AVX2/FMA/F16C, CPUs since ~2013-2015).
+# Without this, llama-cpp-sys builds SSE2-only and inference is several times slower.
+# These are ignored on non-x86 targets.
+[env]
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"
+GGML_SSE42 = "ON"

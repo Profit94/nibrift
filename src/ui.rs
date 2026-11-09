@@ -1,0 +1,1120 @@
+//! The floating popup: a compact pill (Copy · Fix · AI) that expands into a
+//! Writing Tools panel. It is a layer-shell overlay that never takes keyboard
+//! focus, so the app holding the selection stays focused and can be pasted into.
+
+use crate::config::{self, Config};
+use crate::desktop;
+use crate::download;
+use crate::engine::{Action, Engine, Event, Job};
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Largest popup size, used to keep it on screen.
+const PANEL_W: i32 = 372;
+const PANEL_H: i32 = 336;
+/// Gap between the pointer and the popup, so it never appears under the pointer.
+const GAP: i32 = 14;
+
+#[derive(Default)]
+struct State {
+    text: String,
+    fixed: Option<String>,
+    result: Option<String>,
+    action: Option<Action>,
+    ai_req: u64,
+    check_req: u64,
+    busy: bool,
+    hovered: bool,
+    terminal: bool,
+    /// Hyprland address of the window the selection belongs to.
+    target: Option<String>,
+    downloading: bool,
+    /// `nibrift fix`: apply Harper's fixes in place as soon as the check returns.
+    fix_in_place: bool,
+    suppress_until: Option<Instant>,
+    hide_timer: Option<glib::SourceId>,
+    debounce: Option<glib::SourceId>,
+}
+
+pub struct Ui {
+    cfg: Config,
+    /// Live value of `trigger = "auto"`; the app window can change it.
+    trigger_auto: Cell<bool>,
+    home: RefCell<Option<gtk::ApplicationWindow>>,
+    engine: Engine,
+    win: gtk::ApplicationWindow,
+    layer: bool,
+    card: gtk::Box,
+    stack: gtk::Stack,
+    copy_label: gtk::Label,
+    bar_mark: NibMark,
+    fix_btn: gtk::Button,
+    chips: Vec<(Action, gtk::Button)>,
+    result: gtk::Label,
+    status: gtk::Label,
+    replace_btn: gtk::Button,
+    retry_btn: gtk::Button,
+    copy2_btn: gtk::Button,
+    download_btn: gtk::Button,
+    st: RefCell<State>,
+}
+
+impl Ui {
+    pub fn new(app: &gtk::Application, cfg: Config) -> Rc<Self> {
+        load_css();
+        let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
+        let engine = Engine::spawn(&cfg, ev_tx);
+
+        let win = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title("Nibrift")
+            .resizable(false)
+            .decorated(false)
+            .css_classes(["nibrift"])
+            .build();
+        let layer = gtk4_layer_shell::is_supported();
+        if layer {
+            win.init_layer_shell();
+            win.set_namespace(Some("nibrift"));
+            win.set_layer(Layer::Overlay);
+            win.set_keyboard_mode(KeyboardMode::None);
+            win.set_exclusive_zone(-1);
+        }
+
+        // ---------- compact bar
+        let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
+        copy_btn.set_tooltip_text(Some("Copy selection"));
+        let fix_btn = gtk::Button::builder().label("Fix").css_classes(["q", "fix"]).visible(false).build();
+        let bar_mark = NibMark::new(24);
+        let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon"]).build();
+        ai_btn.set_tooltip_text(Some("Writing Tools"));
+        let sep = gtk::Box::builder().css_classes(["sep"]).build();
+        let bar = hbox(2);
+        bar.add_css_class("bar");
+        bar.append(&copy_btn);
+        bar.append(&fix_btn);
+        bar.append(&sep);
+        bar.append(&ai_btn);
+
+        // ---------- expanded panel
+        let panel_mark = icon_tile(16);
+        let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
+        let status = gtk::Label::builder().css_classes(["status"]).hexpand(true).xalign(1.0).build();
+        let close_btn = gtk::Button::builder()
+            .child(&doodle(Glyph::Close, 15))
+            .css_classes(["q", "icon"])
+            .halign(gtk::Align::End)
+            .tooltip_text("Close")
+            .build();
+        let header = hbox(6);
+        header.add_css_class("layer");
+        header.append(&panel_mark);
+        header.append(&title);
+        header.append(&status);
+        header.append(&close_btn);
+
+        let chip_row = hbox(2);
+        chip_row.add_css_class("seg");
+        chip_row.set_halign(gtk::Align::Start);
+        let chips: Vec<_> = Action::ALL
+            .iter()
+            .map(|&a| {
+                let b = gtk::Button::builder().label(a.label()).css_classes(["chip"]).build();
+                chip_row.append(&b);
+                (a, b)
+            })
+            .collect();
+
+        let result = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(0.0)
+            .yalign(0.0)
+            .selectable(false) // a selectable label would hijack the primary selection
+            .css_classes(["result"])
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(176)
+            .child(&result)
+            .build();
+        let result_box = gtk::Box::builder().css_classes(["result-box"]).build();
+        result_box.append(&scroller);
+        scroller.set_hexpand(true);
+
+        let download_btn = gtk::Button::builder()
+            .label("Download model")
+            .css_classes(["q", "primary"])
+            .visible(false)
+            .build();
+        let retry_btn = gtk::Button::builder()
+            .child(&doodle(Glyph::Retry, 15))
+            .css_classes(["q", "icon"])
+            .tooltip_text("Try again")
+            .build();
+        let copy2_btn = gtk::Button::builder().label("Copy").css_classes(["q"]).build();
+        let replace_btn = gtk::Button::builder().label("Replace").css_classes(["q", "primary"]).build();
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        let footer = hbox(4);
+        footer.add_css_class("layer");
+        footer.add_css_class("divided");
+        footer.append(&download_btn);
+        footer.append(&spacer);
+        footer.append(&retry_btn);
+        footer.append(&copy2_btn);
+        footer.append(&replace_btn);
+
+        let panel = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["panel"])
+            .width_request(PANEL_W - 2) // the card's border makes up the rest
+            .build();
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["layer", "divided"])
+            .build();
+        body.append(&chip_row);
+        body.append(&result_box);
+        panel.append(&header);
+        panel.append(&body);
+        panel.append(&footer);
+
+        let stack = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .transition_type(gtk::StackTransitionType::None)
+            .build();
+        stack.add_named(&bar, Some("bar"));
+        stack.add_named(&panel, Some("panel"));
+
+        let card = gtk::Box::builder().css_classes(["card"]).build();
+        card.append(&stack);
+        win.set_child(Some(&card));
+
+        let trigger_auto = Cell::new(cfg.trigger == "auto");
+        let ui = Rc::new(Self {
+            trigger_auto,
+            home: RefCell::new(None),
+            cfg,
+            engine,
+            win,
+            layer,
+            card,
+            stack,
+            copy_label,
+            bar_mark,
+            fix_btn,
+            chips,
+            result,
+            status,
+            replace_btn,
+            retry_btn,
+            copy2_btn,
+            download_btn,
+            st: RefCell::new(State::default()),
+        });
+
+        // ---------- signals
+        let w = Rc::downgrade(&ui);
+        let on = move |f: fn(&Rc<Ui>)| {
+            let w = w.clone();
+            move |_: &gtk::Button| {
+                if let Some(ui) = w.upgrade() {
+                    f(&ui)
+                }
+            }
+        };
+        copy_btn.connect_clicked(on(|ui| {
+            let text = ui.st.borrow().text.clone();
+            ui.copy_and_close(text);
+        }));
+        // Clone out first: a RefCell borrow in an `if let` scrutinee lives
+        // through the block, and replace() needs to borrow mutably.
+        ui.fix_btn.connect_clicked(on(|ui| {
+            let fixed = ui.st.borrow().fixed.clone();
+            if let Some(f) = fixed {
+                ui.replace(f);
+            }
+        }));
+        ai_btn.connect_clicked(on(|ui| ui.open_panel()));
+        close_btn.connect_clicked(on(|ui| ui.hide()));
+        ui.retry_btn.connect_clicked(on(|ui| {
+            let action = ui.st.borrow().action;
+            if let Some(a) = action {
+                glib::idle_add_local_once({
+                    let ui = ui.clone();
+                    move || ui.run(a)
+                });
+            }
+        }));
+        ui.copy2_btn.connect_clicked(on(|ui| {
+            let result = ui.st.borrow().result.clone();
+            if let Some(r) = result {
+                ui.copy_and_close(r);
+            }
+        }));
+        ui.replace_btn.connect_clicked(on(|ui| {
+            let result = ui.st.borrow().result.clone();
+            if let Some(r) = result {
+                ui.replace(r);
+            }
+        }));
+        ui.download_btn.connect_clicked(on(|ui| ui.start_download()));
+        for (a, b) in &ui.chips {
+            let a = *a;
+            let w = Rc::downgrade(&ui);
+            b.connect_clicked(move |_| {
+                if let Some(ui) = w.upgrade() {
+                    ui.run(a)
+                }
+            });
+        }
+
+        let motion = gtk::EventControllerMotion::new();
+        let w = Rc::downgrade(&ui);
+        motion.connect_enter(move |_, _, _| {
+            if let Some(ui) = w.upgrade() {
+                ui.st.borrow_mut().hovered = true;
+                ui.cancel_hide();
+            }
+        });
+        let w = Rc::downgrade(&ui);
+        motion.connect_leave(move |_| {
+            if let Some(ui) = w.upgrade() {
+                ui.st.borrow_mut().hovered = false;
+                let ms = if ui.on_panel() { 8000 } else { 1500 };
+                ui.arm_hide(ms);
+            }
+        });
+        ui.card.add_controller(motion);
+
+        // Engine events → UI
+        ui.engine.submit(Job::WarmGrammar); // so the first Fix / Proofread is instant
+        let w = Rc::downgrade(&ui);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = ev_rx.recv().await {
+                match w.upgrade() {
+                    Some(ui) => ui.on_event(ev),
+                    None => break,
+                }
+            }
+        });
+
+        ui
+    }
+
+    // ------------------------------------------------------------ entry points
+
+    /// Called for every primary-selection change.
+    pub fn on_selection(self: &Rc<Self>, text: String) {
+        if !self.trigger_auto.get() {
+            return;
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            if st.suppress_until.is_some_and(|t| Instant::now() < t) {
+                return;
+            }
+            if let Some(id) = st.debounce.take() {
+                id.remove();
+            }
+        }
+        let n = text.trim().chars().count();
+        if n < self.cfg.min_chars || n > self.cfg.max_chars {
+            if self.win.is_visible() && !self.on_panel() {
+                self.hide();
+            }
+            return;
+        }
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_millis(self.cfg.debounce_ms), move || {
+            if let Some(ui) = w.upgrade() {
+                ui.st.borrow_mut().debounce = None;
+                ui.present(text, false);
+            }
+        });
+        self.st.borrow_mut().debounce = Some(id);
+    }
+
+    /// Hotkey entry points for whatever is selected right now:
+    /// `trigger` shows the popup, `write` opens Writing Tools, `fix` silently
+    /// applies spelling/grammar fixes in place.
+    pub fn trigger(self: &Rc<Self>, cmd: &str) {
+        let Some(text) = desktop::read_primary_text().filter(|t| !t.trim().is_empty()) else {
+            return;
+        };
+        if cmd == "fix" {
+            let id = self.engine.next_id();
+            let window = desktop::active_window();
+            {
+                let mut st = self.st.borrow_mut();
+                st.text = text.clone();
+                st.check_req = id;
+                st.fix_in_place = true;
+                st.terminal = window.as_ref().is_some_and(|w| self.cfg.is_terminal(&w.class));
+                st.target = window.map(|w| w.address).filter(|a| !a.is_empty());
+            }
+            self.engine.submit(Job::Check { id, text });
+            return;
+        }
+        self.present(text, true);
+        if cmd == "write" {
+            self.open_panel();
+        }
+    }
+
+    fn present(self: &Rc<Self>, text: String, forced: bool) {
+        let window = desktop::active_window();
+        if !forced && window.as_ref().is_some_and(|w| self.cfg.is_ignored(&w.class)) {
+            return;
+        }
+        // A fresh request id abandons any generation still in flight.
+        let id = self.engine.next_id();
+        {
+            let mut st = self.st.borrow_mut();
+            st.text = text.clone();
+            st.fixed = None;
+            st.result = None;
+            st.action = None;
+            st.busy = false;
+            st.hovered = false;
+            st.check_req = id;
+            st.fix_in_place = false;
+            st.terminal = window.as_ref().is_some_and(|w| self.cfg.is_terminal(&w.class));
+            st.target = window.map(|w| w.address).filter(|a| !a.is_empty());
+        }
+        self.fix_btn.set_visible(false);
+        self.copy_label.set_text("Copy");
+        self.bar_mark.reveal();
+        self.stack.set_visible_child_name("bar");
+        self.place();
+        self.win.set_visible(true);
+        self.engine.submit(Job::Check { id, text });
+        self.arm_hide(self.cfg.hide_after_ms);
+    }
+
+    fn open_panel(self: &Rc<Self>) {
+        self.stack.set_visible_child_name("panel");
+        self.cancel_hide();
+        self.run(Action::Proofread);
+        // Proofread needs no model; get it ready for the rewrite chips.
+        self.engine.submit(Job::Warm);
+    }
+
+    fn run(self: &Rc<Self>, action: Action) {
+        let id = self.engine.next_id();
+        let text = {
+            let mut st = self.st.borrow_mut();
+            st.action = Some(action);
+            st.ai_req = id;
+            st.result = None;
+            st.busy = true;
+            st.text.clone()
+        };
+        for (a, b) in &self.chips {
+            if *a == action {
+                b.add_css_class("active");
+            } else {
+                b.remove_css_class("active");
+            }
+        }
+        self.show_result("", "placeholder");
+        self.result.set_text("Thinking…");
+        self.status.set_text("Generating…");
+        self.download_btn.set_visible(false);
+        self.set_actions_sensitive(false);
+        self.engine.submit(Job::Ai { id, action, text });
+    }
+
+    /// The window shown when Nibrift is opened from the app launcher.
+    pub fn open_home(self: &Rc<Self>) {
+        if self.home.borrow().is_none() {
+            let window = self.build_home();
+            *self.home.borrow_mut() = Some(window);
+        }
+        if let Some(window) = self.home.borrow().as_ref() {
+            window.present();
+            GtkWindowExt::set_focus(window, None::<&gtk::Widget>); // no focus ring on open
+        }
+    }
+
+    fn build_home(self: &Rc<Self>) -> gtk::ApplicationWindow {
+        let app = self.win.application().expect("popup belongs to the application");
+        let window = gtk::ApplicationWindow::builder()
+            .application(&app)
+            .title("Nibrift")
+            .default_width(360)
+            .resizable(false)
+            .hide_on_close(true) // closing the window must not stop the service
+            .css_classes(["nibrift-app"])
+            .build();
+
+        let close = gtk::Button::builder()
+            .child(&doodle(Glyph::Close, 15))
+            .css_classes(["q", "icon"])
+            .valign(gtk::Align::Center)
+            .tooltip_text("Close")
+            .build();
+        let name = gtk::Label::builder().label("Nibrift").css_classes(["home-title"]).build();
+        let heading = hbox(8);
+        heading.append(&icon_tile(18));
+        heading.append(&name);
+        // A real header bar, so the window can be dragged on any desktop. The close
+        // button is ours because tiling setups often configure no window buttons.
+        let header = gtk::HeaderBar::builder().show_title_buttons(false).title_widget(&heading).build();
+        header.pack_end(&close);
+        window.set_titlebar(Some(&header));
+
+        let toggle = gtk::Switch::builder()
+            .active(self.trigger_auto.get())
+            .valign(gtk::Align::Center)
+            .halign(gtk::Align::End)
+            .build();
+        let w = Rc::downgrade(self);
+        toggle.connect_active_notify(move |s| {
+            if let Some(ui) = w.upgrade() {
+                ui.trigger_auto.set(s.is_active());
+                config::save_trigger(s.is_active());
+            }
+        });
+        let model = self.cfg.model_path();
+        let model_name = model.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let model_state = if model.is_file() { model_name } else { "Not installed".to_string() };
+        let model_value = gtk::Label::builder()
+            .label(model_state)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["status"])
+            .build();
+        let quit = gtk::Button::builder().label("Quit Nibrift").css_classes(["q"]).halign(gtk::Align::End).build();
+        let a = app.clone();
+        quit.connect_clicked(move |_| a.quit());
+        let hint = gtk::Label::builder()
+            .label("Select text in any app to use it.")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["status"])
+            .build();
+        let footer = hbox(8);
+        footer.append(&hint);
+        footer.append(&quit);
+
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .css_classes(["home"])
+            .build();
+        body.append(&home_group("Popup", &home_row("Show popup on selection", &toggle)));
+        body.append(&home_group("Writing", &home_row("AI model", &model_value)));
+        body.append(&footer);
+        window.set_child(Some(&body));
+
+        let target = window.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(w) = target.upgrade() {
+                w.close();
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let target = window.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(w) = target.upgrade() {
+                w.close();
+            }
+            glib::Propagation::Stop
+        });
+        window.add_controller(keys);
+        window
+    }
+
+    // ---------------------------------------------------------------- events
+
+    fn on_event(self: &Rc<Self>, ev: Event) {
+        let (ai_req, check_req) = {
+            let st = self.st.borrow();
+            (st.ai_req, st.check_req)
+        };
+        match ev {
+            Event::Checked { id, fixed, issues } if id == check_req => {
+                if std::mem::take(&mut self.st.borrow_mut().fix_in_place) {
+                    if issues > 0 {
+                        self.replace(fixed);
+                    }
+                    return;
+                }
+                if issues > 0 && fixed != self.st.borrow().text {
+                    self.fix_btn.set_label(&format!("Fix {issues}"));
+                    self.fix_btn.set_tooltip_text(Some(&format!(
+                        "Apply {issues} spelling/grammar fix{}",
+                        if issues == 1 { "" } else { "es" }
+                    )));
+                    self.fix_btn.set_visible(true);
+                    self.st.borrow_mut().fixed = Some(fixed);
+                }
+            }
+            Event::Partial { id, text } if id == ai_req => {
+                if !text.trim().is_empty() {
+                    self.show_result(&text, "");
+                }
+            }
+            Event::Done { id, text } if id == ai_req => {
+                let unchanged = text.trim() == self.st.borrow().text.trim();
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.busy = false;
+                    st.result = Some(text.clone());
+                }
+                if text.trim().is_empty() {
+                    self.status.set_text("");
+                    self.show_result("The model returned nothing. Try again.", "error");
+                    self.retry_btn.set_sensitive(true);
+                    return;
+                }
+                self.show_result(&text, "");
+                self.status.set_text(if unchanged { "Looks good ✓" } else { "" });
+                self.set_actions_sensitive(true);
+            }
+            Event::Error { id, msg } if id == ai_req => {
+                self.st.borrow_mut().busy = false;
+                self.status.set_text("");
+                self.show_result(&msg, "error");
+                self.retry_btn.set_sensitive(true);
+            }
+            Event::ModelMissing { id } if id == ai_req => {
+                self.st.borrow_mut().busy = false;
+                self.status.set_text("");
+                self.show_result(
+                    "The on-device model isn't installed yet. It's a one-time ~400 MB \
+                     download; after that everything runs locally and offline.",
+                    "placeholder",
+                );
+                self.download_btn.set_visible(!self.st.borrow().downloading);
+            }
+            _ => {} // stale event from an abandoned request
+        }
+    }
+
+    // --------------------------------------------------------------- actions
+
+    fn copy_and_close(self: &Rc<Self>, text: String) {
+        std::thread::spawn(move || desktop::write_clipboard(&text));
+        self.copy_label.set_text("Copied");
+        self.bar_mark.reveal();
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(450), move || {
+            if let Some(ui) = w.upgrade() {
+                ui.hide();
+            }
+        });
+    }
+
+    /// Puts `text` on the clipboard and pastes it over the selection in the
+    /// focused app, then restores whatever was on the clipboard before.
+    fn replace(self: &Rc<Self>, text: String) {
+        let (terminal, original, target) = {
+            let mut st = self.st.borrow_mut();
+            st.suppress_until = Some(Instant::now() + Duration::from_millis(1500));
+            (st.terminal, st.text.clone(), st.target.clone())
+        };
+        self.hide();
+        // Terminals may append a newline to a selection; pasting one would run the command.
+        let original = original.trim_end_matches(['\r', '\n']).to_string();
+        let text = if terminal { text.trim_end_matches(['\r', '\n']).to_string() } else { text };
+        let multi_line = terminal && original.contains('\n');
+        std::thread::spawn(move || {
+            if multi_line {
+                // Backspacing across lines isn't reliable, so leave the terminal untouched.
+                if desktop::write_clipboard(&text) {
+                    desktop::notify("Multi-line text can't be replaced in a terminal. Copied instead.");
+                }
+                return;
+            }
+            // Long enough for the popup to unmap, which can move focus by itself.
+            // Never type into a different window from the one holding the selection.
+            let focused = || {
+                std::thread::sleep(Duration::from_millis(120));
+                target.is_none_or(|t| desktop::ensure_focus(&t))
+            };
+            if terminal {
+                // Terminals disagree on paste shortcuts, so type the text instead.
+                // A newline would run the command, so it must not reach the shell.
+                let line = text.replace(['\r', '\n'], " ");
+                let done = focused()
+                    && desktop::erase_at_end_of_line(original.chars().count())
+                    && desktop::type_text(&line);
+                if !done && desktop::write_clipboard(&line) {
+                    desktop::notify("Couldn't type into the terminal. Improved text copied.");
+                }
+                return;
+            }
+            let previous = desktop::read_clipboard_text();
+            if !desktop::write_clipboard(&text) {
+                return;
+            }
+            if !focused() {
+                desktop::notify("The original window is gone. Improved text copied.");
+                return;
+            }
+            if desktop::send_paste() {
+                // Give the target app time to read the clipboard before restoring.
+                std::thread::sleep(Duration::from_millis(800));
+                if let Some(prev) = previous.filter(|p| *p != text) {
+                    desktop::write_clipboard(&prev);
+                }
+            } else {
+                desktop::notify("Improved text copied. Press Ctrl+V to paste.");
+            }
+        });
+    }
+
+    fn start_download(self: &Rc<Self>) {
+        self.st.borrow_mut().downloading = true;
+        self.download_btn.set_visible(false);
+        self.show_result("Downloading the on-device model…", "placeholder");
+        let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+        let (url, path) = (self.cfg.model_url.clone(), self.cfg.model_path());
+        let part = download::part_path(&path);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(download::fetch(&url, &path, false));
+        });
+
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(400), move || {
+            let Some(ui) = w.upgrade() else { return glib::ControlFlow::Break };
+            match rx.try_recv() {
+                Ok(res) => {
+                    ui.st.borrow_mut().downloading = false;
+                    match res {
+                        Ok(()) => {
+                            ui.status.set_text("Model ready");
+                            if ui.win.is_visible() {
+                                let a = ui.st.borrow().action.unwrap_or(Action::Proofread);
+                                ui.run(a);
+                            }
+                        }
+                        Err(e) => {
+                            ui.show_result(&format!("Download failed: {e}"), "error");
+                            ui.download_btn.set_visible(true);
+                        }
+                    }
+                    glib::ControlFlow::Break
+                }
+                Err(_) => {
+                    let mb = std::fs::metadata(&part).map_or(0, |m| m.len()) / 1_000_000;
+                    ui.status.set_text(&format!("{mb} MB"));
+                    glib::ControlFlow::Continue
+                }
+            }
+        });
+    }
+
+    pub fn hide(self: &Rc<Self>) {
+        self.cancel_hide();
+        self.engine.next_id(); // stop any running generation
+        {
+            let mut st = self.st.borrow_mut();
+            st.busy = false;
+            st.ai_req = 0;
+        }
+        self.win.set_visible(false);
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    fn on_panel(&self) -> bool {
+        self.stack.visible_child_name().as_deref() == Some("panel")
+    }
+
+    fn show_result(&self, text: &str, class: &str) {
+        self.result.set_text(text);
+        for c in ["placeholder", "error"] {
+            if c == class {
+                self.result.add_css_class(c);
+            } else {
+                self.result.remove_css_class(c);
+            }
+        }
+    }
+
+    fn set_actions_sensitive(&self, on: bool) {
+        self.replace_btn.set_sensitive(on);
+        self.copy2_btn.set_sensitive(on);
+        self.retry_btn.set_sensitive(on);
+    }
+
+    fn cancel_hide(&self) {
+        if let Some(id) = self.st.borrow_mut().hide_timer.take() {
+            id.remove();
+        }
+    }
+
+    fn arm_hide(self: &Rc<Self>, ms: u64) {
+        self.cancel_hide();
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+            let Some(ui) = w.upgrade() else { return };
+            let keep = {
+                let mut st = ui.st.borrow_mut();
+                st.hide_timer = None;
+                st.hovered || st.busy || st.downloading
+            };
+            if !keep {
+                ui.hide();
+            }
+        });
+        self.st.borrow_mut().hide_timer = Some(id);
+    }
+
+    /// Positions the popup just below the pointer (or above it near the
+    /// bottom edge) on whichever monitor the pointer is on.
+    fn place(&self) {
+        if !self.layer {
+            return;
+        }
+        let win = &self.win;
+        for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            win.set_anchor(e, false);
+            win.set_margin(e, 0);
+        }
+        let Some(a) = desktop::pointer_anchor() else {
+            // No pointer position on this compositor: top-centre of the output.
+            win.set_anchor(Edge::Top, true);
+            win.set_margin(Edge::Top, 48);
+            return;
+        };
+        let (mw, mh) = a.monitor.as_ref().map_or((1920, 1080), |m| m.logical_size());
+        if let Some(m) = a.monitor.as_ref().and_then(|m| gdk_monitor(&m.name)) {
+            win.set_monitor(Some(&m));
+        }
+        win.set_anchor(Edge::Left, true);
+        win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - PANEL_W).max(0)));
+        if a.y + GAP + PANEL_H > mh {
+            win.set_anchor(Edge::Bottom, true);
+            win.set_margin(Edge::Bottom, (mh - a.y + GAP).max(0));
+        } else {
+            win.set_anchor(Edge::Top, true);
+            win.set_margin(Edge::Top, a.y + GAP);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ widgets
+
+const DARK: &str = "
+@define-color nb_bg #1a1a1b;
+@define-color nb_fg #ededee;
+@define-color nb_border #38383a;
+@define-color nb_line #252527;
+@define-color nb_hover #2a2a2c;
+@define-color nb_pressed #343436;
+@define-color nb_surface #242426;
+@define-color nb_muted #929295;
+@define-color nb_disabled #6c6c70;
+@define-color nb_primary #ededee;
+@define-color nb_primary_hover #ffffff;
+@define-color nb_primary_pressed #c9c9cc;
+@define-color nb_on_primary #17171a;
+@define-color nb_fix #ededee;
+@define-color nb_error #ff8a80;
+@define-color nb_switch_off #3a3a3c;
+@define-color nb_knob_off #a8a8ab;
+";
+
+fn load_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&format!("{DARK}{}", include_str!("style.css")));
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            // Above USER so a global ~/.config/gtk-4.0/gtk.css can't restyle the HUD.
+            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+        );
+    }
+}
+
+fn gdk_monitor(connector: &str) -> Option<gdk::Monitor> {
+    let monitors = gdk::Display::default()?.monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i)?.downcast::<gdk::Monitor>().ok())
+        .find(|m| m.connector().as_deref() == Some(connector))
+}
+
+fn home_row(title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).build();
+    let row = hbox(12);
+    row.add_css_class("home-row");
+    row.append(&label);
+    row.append(value);
+    row
+}
+
+/// A labeled group of settings rows.
+fn home_group(title: &str, row: &gtk::Box) -> gtk::Box {
+    let label = gtk::Label::builder().label(title).xalign(0.0).css_classes(["group-label"]).build();
+    let rows = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rows"]).build();
+    rows.append(row);
+    let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    group.append(&label);
+    group.append(&rows);
+    group
+}
+
+fn hbox(spacing: i32) -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Horizontal, spacing)
+}
+
+fn button_with_icon(glyph: Glyph, label: &str) -> (gtk::Button, gtk::Label) {
+    let row = hbox(6);
+    row.append(&doodle(glyph, 15));
+    let l = gtk::Label::new(Some(label));
+    row.append(&l);
+    (gtk::Button::builder().child(&row).css_classes(["q"]).build(), l)
+}
+
+/// One pen stroke: a start point and cubic curves ([x1, y1, x2, y2, x, y]).
+struct Stroke {
+    start: (f64, f64),
+    curves: &'static [[f64; 6]],
+}
+
+/// The nib-cut "n" of dist/nibrift.svg in the icon's 512 units, as one outline.
+/// Straight edges are curves whose control points sit on their end points.
+const MARK_N: Stroke = Stroke {
+    start: (128.0, 152.0),
+    curves: &[
+        [128.0, 152.0, 192.0, 128.0, 192.0, 128.0],
+        [192.0, 128.0, 192.0, 160.0, 192.0, 160.0],
+        [216.0, 136.0, 256.0, 128.0, 288.0, 128.0],
+        [352.0, 128.0, 384.0, 168.0, 384.0, 232.0],
+        [384.0, 232.0, 384.0, 360.0, 384.0, 360.0],
+        [384.0, 360.0, 320.0, 384.0, 320.0, 384.0],
+        [320.0, 384.0, 320.0, 236.0, 320.0, 236.0],
+        [320.0, 204.0, 304.0, 188.0, 276.0, 188.0],
+        [236.0, 188.0, 192.0, 216.0, 192.0, 256.0],
+        [192.0, 256.0, 192.0, 360.0, 192.0, 360.0],
+        [192.0, 360.0, 128.0, 384.0, 128.0, 384.0],
+    ],
+};
+
+/// Centres the mark in a `side` square and returns its scale, sized so its
+/// stems (64 units) and outer edges land on whole device pixels.
+fn place_mark(cr: &gtk::cairo::Context, side: f64, scale: f64, crop: f64) -> f64 {
+    let stem = (side * scale * 64.0 / crop).round().max(1.0);
+    let s = stem / (64.0 * scale);
+    let inset = ((side * scale - 4.0 * stem) / 2.0).floor() / scale;
+    cr.translate(inset - 128.0 * s, inset - 128.0 * s);
+    s
+}
+
+/// Fills the mark at scale `s` in a grey `tone`, shifted `by` down and to the right.
+fn paint_mark(cr: &gtk::cairo::Context, s: f64, tone: f64, alpha: f64, by: f64) {
+    let at = |v: f64| v * s + by;
+    cr.move_to(at(MARK_N.start.0), at(MARK_N.start.1));
+    for c in MARK_N.curves {
+        cr.curve_to(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(c[4]), at(c[5]));
+    }
+    cr.close_path();
+    cr.set_source_rgba(tone, tone, tone, alpha);
+    let _ = cr.fill();
+}
+
+fn device_scale(area: &gtk::DrawingArea) -> f64 {
+    area.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale())
+}
+
+/// The clean button icons, in a 24-unit box centred on (12, 12).
+#[derive(Clone, Copy)]
+enum Glyph {
+    Copy,
+    Close,
+    Retry,
+}
+
+impl Glyph {
+    fn strokes(self) -> &'static [Stroke] {
+        match self {
+            Glyph::Copy => &[
+                Stroke {
+                    start: (10.0, 9.0),
+                    curves: &[
+                        [13.0, 9.0, 16.0, 9.0, 19.0, 9.0],
+                        [19.0, 12.0, 19.0, 16.0, 19.0, 20.0],
+                        [16.0, 20.0, 13.0, 20.0, 10.0, 20.0],
+                        [10.0, 16.0, 10.0, 12.0, 10.0, 9.0],
+                    ],
+                },
+                Stroke {
+                    start: (6.0, 15.0),
+                    curves: &[
+                        [5.3, 15.0, 5.0, 14.7, 5.0, 14.0],
+                        [5.0, 11.0, 5.0, 8.0, 5.0, 5.0],
+                        [8.0, 5.0, 11.0, 5.0, 14.0, 5.0],
+                        [14.7, 5.0, 15.0, 5.3, 15.0, 6.0],
+                    ],
+                },
+            ],
+            Glyph::Close => &[
+                Stroke { start: (6.5, 6.5), curves: &[[10.0, 10.0, 14.0, 14.0, 17.5, 17.5]] },
+                Stroke { start: (17.5, 6.5), curves: &[[14.0, 10.0, 10.0, 14.0, 6.5, 17.5]] },
+            ],
+            Glyph::Retry => &[
+                Stroke {
+                    start: (19.0, 13.0),
+                    curves: &[
+                        [18.6, 16.6, 15.6, 19.5, 12.0, 19.5],
+                        [7.9, 19.5, 4.5, 16.1, 4.5, 12.0],
+                        [4.5, 7.9, 7.9, 4.5, 12.0, 4.5],
+                        [14.6, 4.5, 16.9, 5.8, 18.2, 7.9],
+                    ],
+                },
+                Stroke {
+                    start: (18.7, 3.8),
+                    curves: &[
+                        [18.6, 5.3, 18.5, 6.8, 18.4, 8.3],
+                        [16.9, 8.2, 15.4, 8.1, 13.9, 8.0],
+                    ],
+                },
+            ],
+        }
+    }
+}
+
+/// Inks `strokes` with a round pen, scaled by `s`.
+fn ink(cr: &gtk::cairo::Context, strokes: &[Stroke], width: f64, s: f64) {
+    let p = |v: f64| v * s;
+    cr.set_line_width(width * s);
+    cr.set_line_cap(gtk::cairo::LineCap::Round);
+    cr.set_line_join(gtk::cairo::LineJoin::Round);
+    for stroke in strokes {
+        cr.move_to(p(stroke.start.0), p(stroke.start.1));
+        for c in stroke.curves {
+            cr.curve_to(p(c[0]), p(c[1]), p(c[2]), p(c[3]), p(c[4]), p(c[5]));
+        }
+        let _ = cr.stroke();
+    }
+}
+
+fn drawing(size: i32) -> gtk::DrawingArea {
+    gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build()
+}
+
+/// A small button icon in the theme's text color.
+fn doodle(glyph: Glyph, size: i32) -> gtk::DrawingArea {
+    let da = drawing(size);
+    da.set_draw_func(move |da, cr, w, h| {
+        let c = da.color();
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+        ink(cr, glyph.strokes(), 2.0, w.min(h) as f64 / 24.0);
+    });
+    da
+}
+
+/// How long the mark takes to drop into place.
+const REVEAL_MS: f64 = 280.0;
+/// Grey tones of the mark's layers, matching dist/nibrift.svg.
+const TONE_BACK: f64 = 0x4f as f64 / 255.0;
+const TONE_MID: f64 = 0x8e as f64 / 255.0;
+const TONE_TOP: f64 = 1.0;
+/// Each layer of the drop: tone, starting offset in the icon's units, delay as a
+/// fraction of the animation.
+const DROP: [(f64, f64, f64); 3] = [(TONE_BACK, 72.0, 0.0), (TONE_MID, 46.0, 0.12), (TONE_TOP, 22.0, 0.24)];
+/// The side of the square around the bare mark, in the icon's 512 units. The mark
+/// fills its button so the hover background is centred on it.
+const MARK_CROP: f64 = 640.0;
+
+/// The bare "n", with no tile. Grey copies of it can slide in and settle into one.
+#[derive(Clone)]
+struct NibMark {
+    area: gtk::DrawingArea,
+    shown: Rc<Cell<f64>>,
+    started: Rc<Cell<Option<i64>>>,
+    ticking: Rc<Cell<bool>>,
+}
+
+impl NibMark {
+    fn new(size: i32) -> Self {
+        let area = drawing(size);
+        let shown = Rc::new(Cell::new(1.0_f64));
+        let progress = shown.clone();
+        area.set_draw_func(move |area, cr, w, h| {
+            let s = place_mark(cr, w.min(h) as f64, device_scale(area), MARK_CROP);
+            let t = progress.get();
+            if t >= 1.0 {
+                paint_mark(cr, s, TONE_TOP, 1.0, 0.0);
+                return;
+            }
+            for (tone, from, delay) in DROP {
+                let local = ((t - delay) / (1.0 - delay)).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - local).powi(3);
+                let alpha = ((t - delay) * 6.0).clamp(0.0, 1.0);
+                paint_mark(cr, s, tone, alpha, from * (1.0 - eased) * s);
+            }
+        });
+        Self { area, shown, started: Rc::default(), ticking: Rc::default() }
+    }
+
+    /// Drops the mark in from nothing. Repaints only while it is moving.
+    fn reveal(&self) {
+        self.started.set(None);
+        self.shown.set(0.0);
+        self.area.queue_draw();
+        if self.ticking.replace(true) {
+            return; // the running tick picks up the restart
+        }
+        let (shown, started, ticking) = (self.shown.clone(), self.started.clone(), self.ticking.clone());
+        self.area.add_tick_callback(move |area, clock| {
+            let now = clock.frame_time();
+            let from = *started.get().get_or_insert(now);
+            started.set(Some(from));
+            let t = ((now - from) as f64 / 1000.0 / REVEAL_MS).min(1.0);
+            shown.set(t);
+            area.queue_draw();
+            if t < 1.0 {
+                glib::ControlFlow::Continue
+            } else {
+                ticking.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+}
+
+/// The full app icon, matching dist/nibrift.svg at every size.
+fn icon_tile(size: i32) -> gtk::DrawingArea {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let da = drawing(size);
+    da.set_draw_func(|da, cr, w, h| {
+        let side = w.min(h) as f64;
+        let r = side * 114.0 / 512.0;
+        cr.new_sub_path();
+        cr.arc(side - r, r, r, -FRAC_PI_2, 0.0);
+        cr.arc(side - r, side - r, r, 0.0, FRAC_PI_2);
+        cr.arc(r, side - r, r, FRAC_PI_2, PI);
+        cr.arc(r, r, r, PI, PI + FRAC_PI_2);
+        cr.close_path();
+        cr.set_source_rgb(0x24 as f64 / 255.0, 0x24 as f64 / 255.0, 0x26 as f64 / 255.0);
+        let _ = cr.fill();
+        let scale = device_scale(da);
+        let s = place_mark(cr, side, scale, 512.0);
+        // One step is half a stem; keep it on whole device pixels.
+        let step = (32.0 * s * scale).round().max(1.0) / scale;
+        paint_mark(cr, s, TONE_BACK, 1.0, step);
+        paint_mark(cr, s, TONE_MID, 1.0, 0.0);
+        paint_mark(cr, s, TONE_TOP, 1.0, -step);
+    });
+    da
+}

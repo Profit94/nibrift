@@ -1,0 +1,40 @@
+# Maintainer: solx <prem0617@gmail.com>
+pkgname=nibrift
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Private, on-device AI writing tools for the Linux desktop"
+arch=('x86_64' 'aarch64')
+url="https://github.com/solx/nibrift"
+license=('MIT')
+depends=('gtk4' 'gtk4-layer-shell' 'wl-clipboard' 'curl')
+optdepends=('wtype: replace text on wlroots compositors (Hyprland, Sway)'
+            'ydotool: replace text on KDE/GNOME'
+            'libnotify: notification when paste injection is unavailable')
+makedepends=('cargo' 'cmake' 'clang')
+source=()
+
+_srcdir="${startdir}/.."
+
+build() {
+  cd "$_srcdir"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  # llama.cpp inherits Rust's target-cpu. x86-64-v3 (AVX2/FMA) is ~2-4x faster than
+  # baseline and covers nearly every CPU since ~2015. Use "native" for a local-only build.
+  if [[ $CARCH == x86_64 ]]; then
+    export RUSTFLAGS="${RUSTFLAGS} -C target-cpu=x86-64-v3"
+  fi
+  cargo build --release --locked
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/nibrift" "$pkgdir/usr/bin/nibrift"
+  install -Dm644 "$_srcdir/dist/nibrift.service" "$pkgdir/usr/lib/systemd/user/nibrift.service"
+  sed -i 's|%h/.local/bin/nibrift|/usr/bin/nibrift|' "$pkgdir/usr/lib/systemd/user/nibrift.service"
+  install -Dm644 "$_srcdir/dist/nibrift.desktop" "$pkgdir/usr/share/applications/nibrift.desktop"
+  install -Dm644 "$_srcdir/dist/nibrift.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/nibrift.svg"
+  for s in 16 24 32 48 64 128 256 512 1024; do
+    install -Dm644 "$_srcdir/dist/icons/$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/nibrift.png"
+  done
+  install -Dm644 "$_srcdir/dist/config.example.toml" "$pkgdir/usr/share/doc/nibrift/config.example.toml"
+  install -Dm644 "$_srcdir/README.md" "$pkgdir/usr/share/doc/nibrift/README.md"
+}

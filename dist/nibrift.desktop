@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nibrift
+Comment=Private, on-device writing tools
+Exec=nibrift open
+Icon=nibrift
+Terminal=false
+Categories=Utility;TextTools;
+StartupNotify=false
+StartupWMClass=io.github.nibrift.Nibrift
