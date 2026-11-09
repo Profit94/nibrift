@@ -14,6 +14,20 @@ Select text in any app and a small popup appears next to the pointer:
 Nothing leaves your machine. There's no telemetry, no account, and no network access except the
 one-time model download.
 
+## Screenshots
+
+The popup that appears when you select text:
+
+![Nibrift popup with Copy, Fix and Writing Tools buttons](docs/screenshots/popup.png)
+
+Writing Tools, showing a proofread sentence:
+
+![Writing Tools panel with Proofread, Rewrite and Professional tabs](docs/screenshots/writing-tools.png)
+
+Settings:
+
+![Nibrift settings window](docs/screenshots/settings.png)
+
 ## Footprint
 
 | | |
