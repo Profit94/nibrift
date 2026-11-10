@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// Largest popup size, used to keep it on screen.
 const PANEL_W: i32 = 372;
-const PANEL_H: i32 = 336;
+const PANEL_H: i32 = 372;
 /// Gap between the pointer and the popup, so it never appears under the pointer.
 const GAP: i32 = 14;
 
@@ -103,23 +103,32 @@ impl Ui {
         // ---------- expanded panel
         let panel_mark = icon_tile(16);
         let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
-        let status = gtk::Label::builder().css_classes(["status"]).hexpand(true).xalign(1.0).build();
+        // Status sits at the left of the footer, next to the actions it describes.
+        let status = gtk::Label::builder()
+            .css_classes(["status"])
+            .hexpand(true)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
         let close_btn = gtk::Button::builder()
             .child(&doodle(Glyph::Close, 15))
             .css_classes(["q", "icon"])
             .halign(gtk::Align::End)
+            .hexpand(true)
             .tooltip_text("Close")
             .build();
-        let header = hbox(6);
+        let header = hbox(8);
         header.add_css_class("layer");
+        header.add_css_class("head");
         header.append(&panel_mark);
         header.append(&title);
-        header.append(&status);
         header.append(&close_btn);
 
+        // A full-width segmented control with four equal tabs.
         let chip_row = hbox(2);
         chip_row.add_css_class("seg");
-        chip_row.set_halign(gtk::Align::Start);
+        chip_row.set_homogeneous(true);
+        chip_row.set_hexpand(true);
         let chips: Vec<_> = Action::ALL
             .iter()
             .map(|&a| {
@@ -159,12 +168,12 @@ impl Ui {
             .build();
         let copy2_btn = gtk::Button::builder().label("Copy").css_classes(["q"]).build();
         let replace_btn = gtk::Button::builder().label("Replace").css_classes(["q", "primary"]).build();
-        let spacer = gtk::Box::builder().hexpand(true).build();
         let footer = hbox(4);
         footer.add_css_class("layer");
         footer.add_css_class("divided");
+        footer.add_css_class("foot");
         footer.append(&download_btn);
-        footer.append(&spacer);
+        footer.append(&status);
         footer.append(&retry_btn);
         footer.append(&copy2_btn);
         footer.append(&replace_btn);
@@ -176,8 +185,8 @@ impl Ui {
             .build();
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .css_classes(["layer", "divided"])
+            .spacing(12)
+            .css_classes(["layer", "divided", "body"])
             .build();
         body.append(&chip_row);
         body.append(&result_box);
@@ -628,15 +637,7 @@ impl Ui {
         // Terminals may append a newline to a selection; pasting one would run the command.
         let original = original.trim_end_matches(['\r', '\n']).to_string();
         let text = if terminal { text.trim_end_matches(['\r', '\n']).to_string() } else { text };
-        let multi_line = terminal && original.contains('\n');
         std::thread::spawn(move || {
-            if multi_line {
-                // Backspacing across lines isn't reliable, so leave the terminal untouched.
-                if desktop::write_clipboard(&text) {
-                    desktop::notify("Multi-line text can't be replaced in a terminal. Copied instead.");
-                }
-                return;
-            }
             // Long enough for the popup to unmap, which can move focus by itself.
             // Never type into a different window from the one holding the selection.
             let focused = || {
@@ -645,10 +646,11 @@ impl Ui {
             };
             if terminal {
                 // Terminals disagree on paste shortcuts, so type the text instead.
-                // A newline would run the command, so it must not reach the shell.
-                let line = text.replace(['\r', '\n'], " ");
+                // A newline would run the command or send the message, so the
+                // lines are joined with spaces.
+                let line = join_lines(&text);
                 let done = focused()
-                    && desktop::erase_at_end_of_line(original.chars().count())
+                    && desktop::erase_at_end_of_line(terminal_input_len(&original))
                     && desktop::type_text(&line);
                 if !done && desktop::write_clipboard(&line) {
                     desktop::notify("Couldn't type into the terminal. Improved text copied.");
@@ -806,6 +808,66 @@ impl Ui {
     }
 }
 
+// --------------------------------------------------------------- terminals
+
+/// How many characters a terminal selection takes up in the app's input.
+/// Shells and chat prompt boxes (Claude Code, herdr, Codex) draw a long input
+/// over several rows; the copied selection then has a line break, plus the
+/// row's padding or indent, wherever the text wrapped. Each such break stands
+/// for one character of input (the space it wrapped at, or a real newline),
+/// so it is counted once and the padding around it not at all.
+fn terminal_input_len(selection: &str) -> usize {
+    let lines: Vec<&str> = selection.split('\n').collect();
+    let last = lines.len() - 1;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut l = l.trim_end_matches('\r');
+            if i > 0 {
+                l = l.trim_start_matches([' ', '\t']);
+            }
+            if i < last {
+                l = l.trim_end_matches([' ', '\t']);
+            }
+            l.chars().count()
+        })
+        .sum::<usize>()
+        + last
+}
+
+/// One line for typing into a terminal: each line break and the padding
+/// around it become a single space.
+fn join_lines(text: &str) -> String {
+    text.split('\n')
+        .map(|l| l.trim_matches([' ', '\t', '\r']))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_line_counts_every_char() {
+        assert_eq!(terminal_input_len("git commit -m fix"), 17);
+    }
+
+    #[test]
+    fn wrapped_rows_count_the_break_once() {
+        // "hello world again" wrapped by a prompt box with a 2-space indent.
+        assert_eq!(terminal_input_len("hello world\n  again"), "hello world again".len());
+        assert_eq!(terminal_input_len("hello world   \n  again"), "hello world again".len());
+    }
+
+    #[test]
+    fn joins_lines_with_single_spaces() {
+        assert_eq!(join_lines("one two\n  three\n\nfour "), "one two three four");
+    }
+}
+
 // ------------------------------------------------------------------ widgets
 
 const DARK: &str = "
@@ -886,45 +948,65 @@ struct Stroke {
     curves: &'static [[f64; 6]],
 }
 
-/// The nib-cut "n" of dist/nibrift.svg in the icon's 512 units, as one outline.
+/// The cracked disc of dist/nibrift.svg in the icon's 512 units, as its two halves.
 /// Straight edges are curves whose control points sit on their end points.
-const MARK_N: Stroke = Stroke {
-    start: (128.0, 152.0),
-    curves: &[
-        [128.0, 152.0, 192.0, 128.0, 192.0, 128.0],
-        [192.0, 128.0, 192.0, 160.0, 192.0, 160.0],
-        [216.0, 136.0, 256.0, 128.0, 288.0, 128.0],
-        [352.0, 128.0, 384.0, 168.0, 384.0, 232.0],
-        [384.0, 232.0, 384.0, 360.0, 384.0, 360.0],
-        [384.0, 360.0, 320.0, 384.0, 320.0, 384.0],
-        [320.0, 384.0, 320.0, 236.0, 320.0, 236.0],
-        [320.0, 204.0, 304.0, 188.0, 276.0, 188.0],
-        [236.0, 188.0, 192.0, 216.0, 192.0, 256.0],
-        [192.0, 256.0, 192.0, 360.0, 192.0, 360.0],
-        [192.0, 360.0, 128.0, 384.0, 128.0, 384.0],
-    ],
-};
+const MARK: &[Stroke] = &[
+    Stroke {
+        start: (410.0, 200.0),
+        curves: &[
+            [381.0, 120.0, 296.0, 76.0, 214.0, 98.0],
+            [131.0, 120.0, 80.0, 201.0, 94.0, 284.0],
+            [94.0, 284.0, 238.0, 206.0, 238.0, 206.0],
+            [238.0, 206.0, 268.0, 262.0, 268.0, 262.0],
+        ],
+    },
+    Stroke {
+        start: (110.0, 330.0),
+        curves: &[
+            [145.0, 400.0, 225.0, 435.0, 300.0, 414.0],
+            [375.0, 393.0, 425.0, 322.0, 420.0, 245.0],
+            [420.0, 245.0, 280.0, 306.0, 280.0, 306.0],
+            [280.0, 306.0, 250.0, 250.0, 250.0, 250.0],
+        ],
+    },
+];
+/// The disc's width in the icon's 512 units.
+const MARK_SPAN: f64 = 328.0;
 
-/// Centres the mark in a `side` square and returns its scale, sized so its
-/// stems (64 units) and outer edges land on whole device pixels.
+/// Centres the mark in a `side` square and returns its scale, sized so the disc's
+/// width and centre land on whole device pixels.
 fn place_mark(cr: &gtk::cairo::Context, side: f64, scale: f64, crop: f64) -> f64 {
-    let stem = (side * scale * 64.0 / crop).round().max(1.0);
-    let s = stem / (64.0 * scale);
-    let inset = ((side * scale - 4.0 * stem) / 2.0).floor() / scale;
-    cr.translate(inset - 128.0 * s, inset - 128.0 * s);
+    let span = (side * scale * MARK_SPAN / crop).round().max(1.0);
+    let s = span / (MARK_SPAN * scale);
+    let centre = (side * scale / 2.0).round() / scale;
+    cr.translate(centre - 256.0 * s, centre - 256.0 * s);
     s
 }
 
-/// Fills the mark at scale `s` in a grey `tone`, shifted `by` down and to the right.
-fn paint_mark(cr: &gtk::cairo::Context, s: f64, tone: f64, alpha: f64, by: f64) {
+/// Fills the mark at scale `s` in `tone`, shifted `by` down and to the right.
+fn paint_mark(cr: &gtk::cairo::Context, s: f64, tone: Rgb, by: f64) {
     let at = |v: f64| v * s + by;
-    cr.move_to(at(MARK_N.start.0), at(MARK_N.start.1));
-    for c in MARK_N.curves {
-        cr.curve_to(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(c[4]), at(c[5]));
+    for piece in MARK {
+        cr.move_to(at(piece.start.0), at(piece.start.1));
+        for c in piece.curves {
+            cr.curve_to(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(c[4]), at(c[5]));
+        }
+        cr.close_path();
     }
-    cr.close_path();
-    cr.set_source_rgba(tone, tone, tone, alpha);
+    cr.set_source_rgb(tone.0, tone.1, tone.2);
     let _ = cr.fill();
+}
+
+/// Limits drawing to the part of the mark a wipe has reached. Its edge leans at the
+/// pen-cut angle, 24 units across per 64 down.
+fn clip_wipe(cr: &gtk::cairo::Context, s: f64, edge: f64) {
+    let at = |y: f64| (edge - (y - 256.0) * 0.375) * s;
+    cr.move_to(-600.0 * s, -400.0 * s);
+    cr.line_to(at(-400.0), -400.0 * s);
+    cr.line_to(at(900.0), 900.0 * s);
+    cr.line_to(-600.0 * s, 900.0 * s);
+    cr.close_path();
+    cr.clip();
 }
 
 fn device_scale(area: &gtk::DrawingArea) -> f64 {
@@ -1023,20 +1105,30 @@ fn doodle(glyph: Glyph, size: i32) -> gtk::DrawingArea {
     da
 }
 
-/// How long the mark takes to drop into place.
-const REVEAL_MS: f64 = 280.0;
-/// Grey tones of the mark's layers, matching dist/nibrift.svg.
-const TONE_BACK: f64 = 0x4f as f64 / 255.0;
-const TONE_MID: f64 = 0x8e as f64 / 255.0;
-const TONE_TOP: f64 = 1.0;
-/// Each layer of the drop: tone, starting offset in the icon's units, delay as a
-/// fraction of the animation.
-const DROP: [(f64, f64, f64); 3] = [(TONE_BACK, 72.0, 0.0), (TONE_MID, 46.0, 0.12), (TONE_TOP, 22.0, 0.24)];
+type Rgb = (f64, f64, f64);
+
+const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
+}
+
+/// How long the mark takes to wipe in.
+const REVEAL_MS: f64 = 240.0;
+/// The app icon's tile and layers, matching dist/nibrift.svg.
+const TILE: Rgb = rgb(0x2b, 0x1a, 0x20);
+const TONE_BACK: Rgb = rgb(0x6e, 0x34, 0x45);
+const TONE_MID: Rgb = rgb(0xb8, 0x58, 0x70);
+const TONE_TOP: Rgb = rgb(0xff, 0x9a, 0xac);
+/// Each layer of the wipe: tone and delay as a fraction of the animation. The two
+/// copies lead in darker shades of the mark, fading toward the popup's background.
+const WIPE: [(Rgb, f64); 3] = [(rgb(0x5a, 0x3e, 0x43), 0.0), (rgb(0x9f, 0x64, 0x6f), 0.1), (TONE_TOP, 0.22)];
+/// Where the wipe's edge starts and ends, in the icon's units.
+const WIPE_FROM: f64 = 20.0;
+const WIPE_TO: f64 = 510.0;
 /// The side of the square around the bare mark, in the icon's 512 units. The mark
 /// fills its button so the hover background is centred on it.
 const MARK_CROP: f64 = 640.0;
 
-/// The bare "n", with no tile. Grey copies of it can slide in and settle into one.
+/// The bare disc, with no tile. Darker copies of it can wipe in ahead of the full colour.
 #[derive(Clone)]
 struct NibMark {
     area: gtk::DrawingArea,
@@ -1054,20 +1146,22 @@ impl NibMark {
             let s = place_mark(cr, w.min(h) as f64, device_scale(area), MARK_CROP);
             let t = progress.get();
             if t >= 1.0 {
-                paint_mark(cr, s, TONE_TOP, 1.0, 0.0);
+                paint_mark(cr, s, TONE_TOP, 0.0);
                 return;
             }
-            for (tone, from, delay) in DROP {
+            for (tone, delay) in WIPE {
                 let local = ((t - delay) / (1.0 - delay)).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - local).powi(3);
-                let alpha = ((t - delay) * 6.0).clamp(0.0, 1.0);
-                paint_mark(cr, s, tone, alpha, from * (1.0 - eased) * s);
+                let _ = cr.save();
+                clip_wipe(cr, s, WIPE_FROM + (WIPE_TO - WIPE_FROM) * eased);
+                paint_mark(cr, s, tone, 0.0);
+                let _ = cr.restore();
             }
         });
         Self { area, shown, started: Rc::default(), ticking: Rc::default() }
     }
 
-    /// Drops the mark in from nothing. Repaints only while it is moving.
+    /// Wipes the mark in from nothing. Repaints only while it is moving.
     fn reveal(&self) {
         self.started.set(None);
         self.shown.set(0.0);
@@ -1106,15 +1200,15 @@ fn icon_tile(size: i32) -> gtk::DrawingArea {
         cr.arc(r, side - r, r, FRAC_PI_2, PI);
         cr.arc(r, r, r, PI, PI + FRAC_PI_2);
         cr.close_path();
-        cr.set_source_rgb(0x24 as f64 / 255.0, 0x24 as f64 / 255.0, 0x26 as f64 / 255.0);
+        cr.set_source_rgb(TILE.0, TILE.1, TILE.2);
         let _ = cr.fill();
         let scale = device_scale(da);
         let s = place_mark(cr, side, scale, 512.0);
-        // One step is half a stem; keep it on whole device pixels.
-        let step = (32.0 * s * scale).round().max(1.0) / scale;
-        paint_mark(cr, s, TONE_BACK, 1.0, step);
-        paint_mark(cr, s, TONE_MID, 1.0, 0.0);
-        paint_mark(cr, s, TONE_TOP, 1.0, -step);
+        // Keep each layer's step on whole device pixels.
+        let step = (22.0 * s * scale).round().max(1.0) / scale;
+        paint_mark(cr, s, TONE_BACK, step);
+        paint_mark(cr, s, TONE_MID, 0.0);
+        paint_mark(cr, s, TONE_TOP, -step);
     });
     da
 }

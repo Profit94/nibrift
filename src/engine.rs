@@ -13,16 +13,18 @@ use std::time::Duration;
 pub enum Action {
     Proofread,
     Rewrite,
+    Casual,
     Professional,
 }
 
 impl Action {
-    pub const ALL: [Action; 3] = [Action::Proofread, Action::Rewrite, Action::Professional];
+    pub const ALL: [Action; 4] = [Action::Proofread, Action::Rewrite, Action::Casual, Action::Professional];
 
     pub fn label(self) -> &'static str {
         match self {
             Action::Proofread => "Proofread",
             Action::Rewrite => "Rewrite",
+            Action::Casual => "Casual",
             Action::Professional => "Professional",
         }
     }
@@ -33,6 +35,12 @@ impl Action {
             Action::Proofread | Action::Rewrite => {
                 "Rewrite the text so it reads clearly and naturally. Keep the same meaning, \
                  language and roughly the same length."
+            }
+            Action::Casual => {
+                "Rewrite the text in plain, casual words, like a quick note to a friend. Replace \
+                 formal phrases such as 'please be advised', 'we regret to inform you' and 'I \
+                 would appreciate it if' with simple ones. Use contractions. Keep every name, \
+                 number, date and detail."
             }
             Action::Professional => {
                 "Rewrite the text in a polished, professional tone suitable for work. Keep the \
@@ -157,21 +165,47 @@ fn worker(
                      Output only the edited text.",
                     action.instruction()
                 );
-                let user = format!("<<<\n{}\n>>>", text.trim());
-                let max_tokens = text.chars().count() / 2 + 96;
                 let is_current = || current.load(Ordering::SeqCst) == id;
-                let res = llm.generate(&system, &user, max_tokens, |so_far| {
-                    if !is_current() {
-                        return false;
+                // The small model merges lines into one paragraph, so rewrite each
+                // line on its own and keep the original line breaks. Blank lines
+                // and whitespace-only lines pass through unchanged.
+                let lines: Vec<&str> = text.split('\n').collect();
+                let mut done: Vec<String> = Vec::with_capacity(lines.len());
+                let mut failed = None;
+                for (i, line) in lines.iter().enumerate() {
+                    if line.trim().is_empty() {
+                        done.push(line.to_string());
+                        continue;
                     }
-                    send(Event::Partial { id, text: clean(so_far, &text) });
-                    true
-                });
-                match res {
-                    Ok(out) if is_current() => send(Event::Done { id, text: clean(&out, &text) }),
-                    Ok(_) => {}
-                    Err(e) if e == "model-missing" => send(Event::ModelMissing { id }),
-                    Err(msg) => send(Event::Error { id, msg }),
+                    let user = format!("<<<\n{}\n>>>", line.trim());
+                    let max_tokens = line.chars().count() / 2 + 96;
+                    // Streamed preview: the finished lines plus the one in progress.
+                    let before = done.join("\n");
+                    let res = llm.generate(&system, &user, max_tokens, |so_far| {
+                        if !is_current() {
+                            return false;
+                        }
+                        let cur = clean(so_far, line);
+                        let text = if i == 0 { cur } else { format!("{before}\n{cur}") };
+                        send(Event::Partial { id, text });
+                        true
+                    });
+                    match res {
+                        Ok(out) => done.push(clean(&out, line)),
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                    if !is_current() {
+                        break;
+                    }
+                }
+                match failed {
+                    None if is_current() => send(Event::Done { id, text: done.join("\n") }),
+                    None => {}
+                    Some(e) if e == "model-missing" => send(Event::ModelMissing { id }),
+                    Some(msg) => send(Event::Error { id, msg }),
                 }
             }
         }

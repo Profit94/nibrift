@@ -7,7 +7,7 @@ Select text in any app and a small popup appears next to the pointer:
 - **Copy**: copies the selection.
 - **Fix *n***: shown only when there are problems. Applies spelling and grammar fixes instantly using
   [Harper](https://github.com/Automattic/harper) (pure Rust, no model).
-- **The Nibrift mark**: opens Writing Tools. *Proofread* is instant (Harper). *Rewrite* and *Professional* stream
+- **The Nibrift mark**: opens Writing Tools. *Proofread* is instant (Harper). *Rewrite*, *Casual* and *Professional* stream
   from a local LLM (llama.cpp, embedded). **Replace** pastes the result over your selection and then
   restores your clipboard.
 
@@ -22,7 +22,7 @@ The popup that appears when you select text:
 
 Writing Tools, showing a proofread sentence:
 
-![Writing Tools panel with Proofread, Rewrite and Professional tabs](docs/screenshots/writing-tools.png)
+![Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs](docs/screenshots/writing-tools.png)
 
 Settings:
 

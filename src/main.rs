@@ -27,7 +27,7 @@ USAGE:
     nibrift quit                Stop the running service
     nibrift download-model      Fetch the default on-device model (~400 MB, once)
     nibrift check [TEXT]        Fix spelling/grammar instantly (reads stdin if no TEXT)
-    nibrift ai ACTION [TEXT]    Run an AI action: proofread, rewrite, professional
+    nibrift ai ACTION [TEXT]    Run an AI action: proofread, rewrite, casual, professional
 
 Config: ~/.config/nibrift/config.toml    Model: ~/.local/share/nibrift/
 ";

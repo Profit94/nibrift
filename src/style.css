@@ -1,5 +1,5 @@
 /* Nibrift: flat, compact popup. No shadows or blur. The only animations are a
-   short press on buttons and the "n" mark dropping into place (see NibMark in ui.rs),
+   short press on buttons and the disc mark wiping into place (see NibMark in ui.rs),
    both of which the software renderer draws without a GPU.
    Every surface has the same layers: header, content, actions.
    The window is exactly the size of the card, and it repaints only on change.
@@ -59,8 +59,13 @@ button.q:disabled { color: @nb_disabled; }
 .bar { padding: 3px; }
 .layer { padding: 8px; }
 .layer.divided { border-top: 1px solid @nb_line; }
-.title { font-weight: 600; margin-left: 2px; }
-.seg { padding: 2px; border-radius: 8px; background-color: @nb_surface; }
+/* Writing Tools: roomier header and body, compact footer. */
+.layer.head { padding: 12px 10px 12px 14px; }
+.layer.body { padding: 12px; }
+.layer.foot { padding: 8px 8px 8px 14px; }
+.title { font-weight: 600; font-size: 13px; }
+.seg { padding: 3px; border-radius: 8px; background-color: @nb_surface; }
+.seg button.chip { min-height: 24px; padding: 0 4px; }
 
 button.chip {
   min-height: 22px;
@@ -78,8 +83,8 @@ button.chip:hover { background-color: @nb_hover; }
 button.chip:active { transform: scale(0.95); }
 button.chip.active { background-color: @nb_primary; color: @nb_on_primary; }
 
-.result-box { min-height: 50px; padding: 8px 10px; border-radius: 7px; background-color: @nb_surface; }
-.result { font-size: 13px; color: @nb_fg; }
+.result-box { min-height: 64px; padding: 12px; border-radius: 8px; background-color: @nb_surface; }
+.result { font-size: 13px; line-height: 1.45; color: @nb_fg; }
 .result.placeholder { color: @nb_muted; }
 .result.error { color: @nb_error; }
 .status { font-size: 12px; color: @nb_muted; }
