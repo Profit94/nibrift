@@ -20,15 +20,15 @@ one-time model download.
 
 The popup that appears when you select text:
 
-![Nibrift popup with Copy, Fix and Writing Tools buttons](docs/screenshots/popup.png)
+![Nibrift popup: a pill-shaped bar with Copy, Fix with a count of 3, and the nib button](docs/screenshots/popup.png)
 
-Writing Tools, showing a proofread sentence:
+Writing Tools, showing a proofread sentence with each fix listed:
 
 ![Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs](docs/screenshots/writing-tools.png)
 
 Settings:
 
-![Nibrift settings window](docs/screenshots/settings.png)
+![Nibrift settings window with the popup switch, options per rewrite and the AI model](docs/screenshots/settings.png)
 
 ## Footprint
 
