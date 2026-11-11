@@ -147,13 +147,15 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
     let text = input_text(&args[1..]);
     let (tx, rx) = async_channel::unbounded();
     let engine = engine::Engine::spawn(&cfg, tx);
+    // NIBRIFT_OPTIONS=3 prints several numbered rewrites instead of streaming one.
+    let options = std::env::var("NIBRIFT_OPTIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize);
     let id = engine.next_id();
     let started = std::time::Instant::now();
-    engine.submit(Job::Ai { id, action, text });
+    engine.submit(Job::Ai { id, action, text, options });
     let mut shown = 0;
     while let Ok(ev) = rx.recv_blocking() {
         match ev {
-            Event::Partial { text, .. } => {
+            Event::Partial { text, .. } if options == 1 => {
                 // Stream the new suffix as it arrives.
                 if text.len() > shown && text.is_char_boundary(shown) {
                     print!("{}", &text[shown..]);
@@ -161,11 +163,16 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
                     shown = text.len();
                 }
             }
-            Event::Done { text, .. } => {
+            Event::Ready { text, .. } if options == 1 => {
                 if text.len() > shown && text.is_char_boundary(shown) {
                     print!("{}", &text[shown..]);
                 }
                 println!();
+            }
+            Event::Ready { slot, text, .. } => {
+                println!("{}. {text} ({:.1}s)", slot + 1, started.elapsed().as_secs_f64());
+            }
+            Event::Done { .. } => {
                 eprintln!("({:.1}s)", started.elapsed().as_secs_f64());
                 return glib::ExitCode::SUCCESS;
             }
@@ -177,7 +184,7 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
                 eprintln!("nibrift: {msg}");
                 return glib::ExitCode::FAILURE;
             }
-            Event::Checked { .. } => {}
+            Event::Checked { .. } | Event::Partial { .. } | Event::Dropped { .. } => {}
         }
     }
     glib::ExitCode::FAILURE

@@ -7,6 +7,7 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::logit_bias::LlamaLogitBias;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
@@ -59,13 +60,18 @@ impl Llm {
         Ok(self.model.as_ref().unwrap())
     }
 
-    /// Runs one chat turn. `on_text` receives the full text generated so far
+    /// Runs one chat turn at sampling temperature `temp`. The reply may not open
+    /// with the first word of any text in `avoid`, which is how several different
+    /// rewrites of one sentence are obtained from a model that tends to repeat
+    /// itself. `on_text` receives the full text generated so far
     /// after each token. Returning `false` from it stops generation early.
     pub fn generate(
         &mut self,
         system: &str,
         user: &str,
         max_tokens: usize,
+        temp: f32,
+        avoid: &[&str],
         mut on_text: impl FnMut(&str) -> bool,
     ) -> Result<String, String> {
         let threads = self.threads;
@@ -115,19 +121,37 @@ impl Llm {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
-        let mut sampler = LlamaSampler::chain_simple([
-            LlamaSampler::penalties(model.n_vocab(), 64, 1.05, 0.0, 0.0),
-            LlamaSampler::top_k(40),
-            LlamaSampler::top_p(0.9, 1),
-            LlamaSampler::min_p(0.05, 1),
-            LlamaSampler::temp(0.15),
-            LlamaSampler::dist(seed),
-        ]);
+        let chain = |first: Option<LlamaSampler>| {
+            LlamaSampler::chain_simple(first.into_iter().chain([
+                LlamaSampler::penalties(model.n_vocab(), 64, 1.05, 0.0, 0.0),
+                LlamaSampler::top_k(40),
+                LlamaSampler::top_p(0.9, 1),
+                LlamaSampler::min_p(0.05, 1),
+                LlamaSampler::temp(temp),
+                LlamaSampler::dist(seed),
+            ]))
+        };
+        let mut sampler = chain(None);
+        // Only the first token is restricted: the opening words `avoid` starts
+        // with, with and without a leading space.
+        let banned: Vec<LlamaLogitBias> = avoid
+            .iter()
+            .flat_map(|text| {
+                let text = text.trim();
+                [text.to_string(), format!(" {text}")]
+            })
+            .filter_map(|text| vocab.tokenize(text.as_bytes(), false, false).first().copied())
+            .map(|token| LlamaLogitBias::new(token, f32::NEG_INFINITY))
+            .collect();
+        let mut opening = (!banned.is_empty()).then(|| chain(Some(LlamaSampler::logit_bias(model.n_vocab(), &banned))));
 
         let mut out: Vec<u8> = Vec::new();
         let mut pos = tokens.len() as i32;
         for _ in 0..max_tokens {
-            let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
+            let tok = match opening.take() {
+                Some(mut first) => first.sample(&ctx, batch.n_tokens() - 1),
+                None => sampler.sample(&ctx, batch.n_tokens() - 1),
+            };
             if vocab.is_eog(tok) {
                 break;
             }

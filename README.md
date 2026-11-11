@@ -6,10 +6,12 @@ Select text in any app and a small popup appears next to the pointer:
 
 - **Copy**: copies the selection.
 - **Fix *n***: shown only when there are problems. Applies spelling and grammar fixes instantly using
-  [Harper](https://github.com/Automattic/harper) (pure Rust, no model).
-- **The Nibrift mark**: opens Writing Tools. *Proofread* is instant (Harper). *Rewrite*, *Casual* and *Professional* stream
-  from a local LLM (llama.cpp, embedded). **Replace** pastes the result over your selection and then
-  restores your clipboard.
+  [Harper](https://github.com/Automattic/harper) (pure Rust, no model). Point at it to see each fix
+  ("shiped → shipped") and click one to apply only that.
+- **The nib**: opens Writing Tools. *Proofread* is instant (Harper) and lists every change with a tick,
+  so you can keep your own wording for any of them. *Rewrite*, *Casual* and *Professional* stream up to
+  three different options from a local LLM (llama.cpp, embedded); click the one you want. **Replace**
+  pastes the result over your selection and then restores your clipboard.
 
 Nothing leaves your machine. There's no telemetry, no account, and no network access except the
 one-time model download.
@@ -81,6 +83,7 @@ bindd = SUPER ALT, W, Writing tools, exec, nibrift write
 ```
 
 Configuration: see `dist/config.example.toml` and copy it to `~/.config/nibrift/config.toml`.
+`options = 1` (or the setting in the app window) gives one rewrite instead of three, which is three times faster.
 Set `trigger = "hotkey"` if you'd rather the popup never appear on its own.
 
 ## Desktop support

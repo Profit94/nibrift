@@ -1,8 +1,8 @@
-/* Nibrift: flat, compact popup. No shadows or blur. The only animations are a
-   short press on buttons and the disc mark wiping into place (see NibMark in ui.rs),
-   both of which the software renderer draws without a GPU.
-   Every surface has the same layers: header, content, actions.
-   The window is exactly the size of the card, and it repaints only on change.
+/* Nibrift: flat, compact popup in the rounded style of current Linux desktops:
+   pill buttons, round close buttons, rows grouped into rounded lists.
+   No shadows or blur. The only animations are a short press on buttons and the
+   nib wiping into place (see NibMark in ui.rs), both of which the software
+   renderer draws without a GPU. The window repaints only on change.
    The @nb_* colors come from the palette in ui.rs. */
 
 window.nibrift,
@@ -19,59 +19,72 @@ window.nibrift.solid-csd {
 }
 
 .card {
-  border-radius: 10px;
+  border-radius: 16px;
   background-color: @nb_bg;
   border: 1px solid @nb_border;
   color: @nb_fg;
   font-size: 12px;
 }
+.card.bar { border-radius: 999px; padding: 4px; }
+.card.fix-card { padding: 6px; }
+.fix-foot { padding-left: 8px; }
 
 button.q {
-  min-height: 28px;
-  min-width: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
+  min-height: 26px;
+  min-width: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
   border: none;
   box-shadow: none;
+  outline: none;
   background: transparent;
   color: @nb_fg;
   font-weight: 500;
   transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 button.q:hover  { background-color: @nb_hover; }
-button.q:active { background-color: @nb_pressed; }
-button.q.icon   { padding: 0; min-width: 28px; min-height: 28px; }
-button.q:active { transform: scale(0.94); }
+button.q:active { background-color: @nb_pressed; transform: scale(0.94); }
+button.q.icon   { padding: 0; }
 button.q.icon:active { transform: scale(0.82) rotate(-8deg); }
-button.q.fix    { color: @nb_fix; }
-button.q.primary { background-color: @nb_primary; color: @nb_on_primary; }
+button.q.round  { min-height: 24px; min-width: 24px; }
+button.q.soft   { background-color: @nb_surface; }
+button.q.soft:hover { background-color: @nb_pressed; }
+.bar button.q.soft, .head button.q.soft, headerbar button.q.soft { background-color: @nb_hover; }
+.bar button.q.soft:hover, .head button.q.soft:hover, headerbar button.q.soft:hover { background-color: @nb_pressed; }
+button.q.fix    { padding: 0 5px 0 11px; }
+button.q.primary { background-color: @nb_primary; color: @nb_on_primary; font-weight: 600; }
 button.q.primary:hover  { background-color: @nb_primary_hover; }
 button.q.primary:active { background-color: @nb_primary_pressed; }
 button.q.primary:disabled { background-color: @nb_pressed; color: @nb_disabled; }
 button.q:disabled { color: @nb_disabled; }
 
-/* The popup is smaller than the app window, so its buttons are sized here. */
-.card button.q      { min-height: 24px; min-width: 24px; padding: 0 8px; border-radius: 7px; }
-.card button.q.icon { padding: 0; min-width: 24px; min-height: 24px; }
+/* A small round count or option number. */
+.badge {
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  background-color: @nb_badge;
+  color: @nb_fg;
+}
+.badge.count, .selected .badge { background-color: @nb_primary; color: @nb_on_primary; }
 
-.sep { min-width: 1px; margin: 6px 3px; background-color: @nb_line; }
-
-.bar { padding: 3px; }
-.layer { padding: 8px; }
-.layer.divided { border-top: 1px solid @nb_line; }
-/* Writing Tools: roomier header and body, compact footer. */
-.layer.head { padding: 12px 10px 12px 14px; }
-.layer.body { padding: 12px; }
-.layer.foot { padding: 8px 8px 8px 14px; }
+/* Writing Tools: header, tabs, content, footer. */
+.head { padding: 10px 10px 10px 14px; }
+.tabs { padding: 0 12px; }
+.content { padding: 12px; }
+.foot { padding: 0 12px 12px 16px; }
 .title { font-weight: 600; font-size: 13px; }
-.seg { padding: 3px; border-radius: 8px; background-color: @nb_surface; }
-.seg button.chip { min-height: 24px; padding: 0 4px; }
+.seg { padding: 3px; border-radius: 999px; background-color: @nb_surface; }
+.seg.small { background-color: @nb_bg; }
 
 button.chip {
-  min-height: 22px;
-  padding: 0 9px;
-  border-radius: 6px;
+  min-height: 26px;
+  padding: 0 4px;
+  border-radius: 999px;
   border: none;
+  outline: none;
   background: transparent;
   box-shadow: none;
   color: @nb_fg;
@@ -81,9 +94,40 @@ button.chip {
 }
 button.chip:hover { background-color: @nb_hover; }
 button.chip:active { transform: scale(0.95); }
-button.chip.active { background-color: @nb_primary; color: @nb_on_primary; }
+button.chip.active { background-color: @nb_primary; color: @nb_on_primary; font-weight: 600; }
+.seg.small button.chip { min-height: 22px; min-width: 30px; padding: 0; }
 
-.result-box { min-height: 64px; padding: 12px; border-radius: 8px; background-color: @nb_surface; }
+/* A rounded list: fixes, rewrite options, settings. */
+.rows { border-radius: 12px; background-color: @nb_surface; }
+button.row {
+  min-height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: @nb_fg;
+  font-weight: 400;
+}
+button.row:hover { background-color: @nb_row; }
+button.row.divided, .home-row.divided { border-top: 1px solid @nb_row; }
+button.row.opt { padding: 11px 12px; }
+button.row.opt.selected { background-color: @nb_row; }
+.old, .arrow { color: @nb_muted; }
+.new { font-weight: 500; }
+.off .new { color: @nb_muted; font-weight: 400; }
+.tick {
+  min-width: 13px;
+  min-height: 13px;
+  border-radius: 8px;
+  border: 1.5px solid @nb_primary;
+  background-color: @nb_primary;
+  color: @nb_on_primary;
+}
+.off .tick { border-color: @nb_muted; background-color: transparent; color: transparent; }
+
+.result-box { min-height: 40px; padding: 12px; border-radius: 12px; background-color: @nb_surface; }
 .result { font-size: 13px; line-height: 1.45; color: @nb_fg; }
 .result.placeholder { color: @nb_muted; }
 .result.error { color: @nb_error; }
@@ -103,27 +147,27 @@ window.nibrift-app.csd {
   backdrop-filter: none;
 }
 window.nibrift-app headerbar {
-  min-height: 40px;
-  padding: 0 8px;
+  min-height: 46px;
+  padding: 0 10px;
   border: none;
-  border-bottom: 1px solid @nb_line;
   border-radius: 0;
   box-shadow: none;
   background: @nb_bg;
   color: @nb_fg;
 }
-.home { padding: 12px; }
+.home { padding: 4px 12px 12px; }
 .home-title { font-weight: 600; }
-.group-label { font-size: 11px; font-weight: 600; color: @nb_muted; }
-.rows { border: 1px solid @nb_line; border-radius: 8px; }
-.home-row { min-height: 40px; padding: 0 10px; }
-/* Slim switch; GTK's on/off glyphs are hidden. */
+.home-foot { padding-left: 4px; }
+.group-label { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.home-row { min-height: 46px; padding: 0 12px; }
+.home-row .seg { margin-right: -4px; }
+/* Pill switch; GTK's on/off glyphs are hidden. */
 switch {
-  min-width: 36px;
-  min-height: 20px;
+  min-width: 40px;
+  min-height: 22px;
   padding: 0;
   border: none;
-  border-radius: 10px;
+  border-radius: 11px;
   background-color: @nb_switch_off;
   background-image: none;
   box-shadow: none;
@@ -135,11 +179,11 @@ switch:checked { background-color: @nb_primary; }
 switch:checked:hover { background-color: @nb_primary_hover; }
 switch image { color: transparent; min-width: 0; min-height: 0; -gtk-icon-size: 0; }
 switch > slider {
-  min-width: 16px;
-  min-height: 16px;
+  min-width: 18px;
+  min-height: 18px;
   margin: 2px;
   border: none;
-  border-radius: 8px;
+  border-radius: 9px;
   background-image: none;
   background-color: @nb_knob_off;
   box-shadow: none;

@@ -1,6 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="114" fill="#2b1a20"/>
-  <path transform="translate(22 22)" fill="#6e3445" d="M410 200C381 120 296 76 214 98C131 120 80 201 94 284L238 206L268 262ZM110 330C145 400 225 435 300 414C375 393 425 322 420 245L280 306L250 250Z"/>
-  <path fill="#b85870" d="M410 200C381 120 296 76 214 98C131 120 80 201 94 284L238 206L268 262ZM110 330C145 400 225 435 300 414C375 393 425 322 420 245L280 306L250 250Z"/>
-  <path transform="translate(-22 -22)" fill="#ff9aac" d="M410 200C381 120 296 76 214 98C131 120 80 201 94 284L238 206L268 262ZM110 330C145 400 225 435 300 414C375 393 425 322 420 245L280 306L250 250Z"/>
+  <defs>
+    <radialGradient id="peach" gradientUnits="userSpaceOnUse" cx="435" cy="51" r="634">
+      <stop offset="0" stop-color="#ffd0b0"/>
+      <stop offset="0.6" stop-color="#ffd0b0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rose" gradientUnits="userSpaceOnUse" cx="51" cy="486" r="670">
+      <stop offset="0" stop-color="#d98aa0"/>
+      <stop offset="0.62" stop-color="#d98aa0" stop-opacity="0"/>
+    </radialGradient>
+    <path id="nib" d="M38 12H62Q66 12 67.5 16C74 32 78 44 74 56C70 68 58 82 50 92C42 82 30 68 26 56C22 44 26 32 32.5 16Q34 12 38 12Z"/>
+  </defs>
+  <rect width="512" height="512" rx="120" fill="#eeaeb2"/>
+  <rect width="512" height="512" rx="120" fill="url(#rose)"/>
+  <rect width="512" height="512" rx="120" fill="url(#peach)"/>
+  <g transform="translate(72 72) scale(3.68)" fill="#fff">
+    <use href="#nib" transform="translate(-14 -11) rotate(40 50 50)" opacity="0.22"/>
+    <use href="#nib" transform="translate(-4 -3) rotate(40 50 50)" opacity="0.45"/>
+    <path transform="translate(6 5) rotate(40 50 50)" fill-rule="evenodd" d="M38 12H62Q66 12 67.5 16C74 32 78 44 74 56C70 68 58 82 50 92C42 82 30 68 26 56C22 44 26 32 32.5 16Q34 12 38 12ZM44 50a6 6 0 1 0 12 0a6 6 0 1 0-12 0ZM48.6 56H51.4V84H48.6Z"/>
+  </g>
 </svg>

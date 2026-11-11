@@ -26,6 +26,8 @@ pub struct Config {
     pub unload_after_secs: u64,
     /// CPU threads for inference (0 = auto: about one per physical core, 2 to 4).
     pub threads: i32,
+    /// How many different rewrites Writing Tools offers per tone (1 to 3).
+    pub options: usize,
     /// Spelling dialect for Harper: american, british, canadian, australian, indian.
     pub dialect: String,
     /// Extra words the spell checker must never change (names, jargon).
@@ -50,6 +52,7 @@ impl Default for Config {
                     .into(),
             unload_after_secs: 120,
             threads: 0,
+            options: 3,
             dialect: "american".into(),
             words: Vec::new(),
             terminals: [
@@ -92,6 +95,10 @@ impl Config {
         std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4) as i32)
     }
 
+    pub fn n_options(&self) -> usize {
+        self.options.clamp(1, 3)
+    }
+
     pub fn is_terminal(&self, class: &str) -> bool {
         self.terminals.iter().any(|t| t.eq_ignore_ascii_case(class))
     }
@@ -103,14 +110,22 @@ impl Config {
 
 /// Remembers the popup on/off switch, keeping any other settings in the file.
 pub fn save_trigger(auto: bool) {
+    save("trigger", toml::Value::String(if auto { "auto" } else { "hotkey" }.into()));
+}
+
+/// Remembers how many rewrites to offer.
+pub fn save_options(n: usize) {
+    save("options", toml::Value::Integer(n as i64));
+}
+
+fn save(key: &str, value: toml::Value) {
     let dir = config_dir();
     let path = dir.join("config.toml");
     let mut table: toml::Table = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or_default();
-    let value = if auto { "auto" } else { "hotkey" };
-    table.insert("trigger".into(), toml::Value::String(value.into()));
+    table.insert(key.into(), value);
     let saved = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&path, table.to_string()));
     if let Err(e) = saved {

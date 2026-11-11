@@ -6,6 +6,7 @@ use crate::config::{self, Config};
 use crate::desktop;
 use crate::download;
 use crate::engine::{Action, Engine, Event, Job};
+use crate::grammar::{self, Fix};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -15,15 +16,26 @@ use std::time::{Duration, Instant};
 
 /// Largest popup size, used to keep it on screen.
 const PANEL_W: i32 = 372;
-const PANEL_H: i32 = 372;
+const PANEL_H: i32 = 460;
 /// Gap between the pointer and the popup, so it never appears under the pointer.
 const GAP: i32 = 14;
+/// Width of the list of fixes under the compact bar.
+const FIX_LIST_W: i32 = 330;
+/// The most rewrites Writing Tools can offer at once.
+const MAX_OPTIONS: usize = 3;
 
 #[derive(Default)]
 struct State {
     text: String,
+    /// The compact bar's Fix button: the fully fixed text and each fix in it.
     fixed: Option<String>,
-    result: Option<String>,
+    bar_fixes: Vec<Fix>,
+    /// Proofread: every fix found, and whether it is still ticked.
+    fixes: Vec<Fix>,
+    keep: Vec<bool>,
+    /// Rewrites: the finished options by slot, and the one picked.
+    options: Vec<Option<String>>,
+    selected: usize,
     action: Option<Action>,
     ai_req: u64,
     check_req: u64,
@@ -40,21 +52,36 @@ struct State {
     debounce: Option<glib::SourceId>,
 }
 
+/// One rewrite in the list of options.
+struct OptRow {
+    btn: gtk::Button,
+    text: gtk::Label,
+}
+
 pub struct Ui {
     cfg: Config,
     /// Live value of `trigger = "auto"`; the app window can change it.
     trigger_auto: Cell<bool>,
+    /// Live value of `options`; the app window can change it.
+    n_options: Cell<usize>,
     home: RefCell<Option<gtk::ApplicationWindow>>,
     engine: Engine,
     win: gtk::ApplicationWindow,
     layer: bool,
-    card: gtk::Box,
     stack: gtk::Stack,
     copy_label: gtk::Label,
     bar_mark: NibMark,
     fix_btn: gtk::Button,
+    fix_count: gtk::Label,
+    fix_card: gtk::Box,
+    fix_rows: gtk::Box,
+    fix_all: gtk::Button,
     chips: Vec<(Action, gtk::Button)>,
     result: gtk::Label,
+    result_box: gtk::Box,
+    proof_rows: gtk::Box,
+    opt_box: gtk::Box,
+    opts: Vec<OptRow>,
     status: gtk::Label,
     replace_btn: gtk::Button,
     retry_btn: gtk::Button,
@@ -88,41 +115,63 @@ impl Ui {
         // ---------- compact bar
         let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
         copy_btn.set_tooltip_text(Some("Copy selection"));
-        let fix_btn = gtk::Button::builder().label("Fix").css_classes(["q", "fix"]).visible(false).build();
-        let bar_mark = NibMark::new(24);
-        let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon"]).build();
+        let fix_count = gtk::Label::builder().css_classes(["badge", "count"]).valign(gtk::Align::Center).build();
+        let fix_inner = hbox(6);
+        fix_inner.append(&gtk::Label::new(Some("Fix")));
+        fix_inner.append(&fix_count);
+        let fix_btn = gtk::Button::builder().child(&fix_inner).css_classes(["q", "fix"]).visible(false).build();
+        let bar_mark = NibMark::new(16);
+        let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "soft"]).build();
         ai_btn.set_tooltip_text(Some("Writing Tools"));
-        let sep = gtk::Box::builder().css_classes(["sep"]).build();
         let bar = hbox(2);
+        bar.add_css_class("card");
         bar.add_css_class("bar");
         bar.append(&copy_btn);
         bar.append(&fix_btn);
-        bar.append(&sep);
         bar.append(&ai_btn);
 
-        // ---------- expanded panel
-        let panel_mark = icon_tile(16);
-        let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
-        // Status sits at the left of the footer, next to the actions it describes.
-        let status = gtk::Label::builder()
+        // ---------- the fixes, listed under the bar while the pointer is on Fix
+        let fix_rows = rows_box();
+        let fix_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(216)
+            .child(&fix_rows)
+            .build();
+        let fix_hint = gtk::Label::builder()
+            .label("Click one to fix only that")
             .css_classes(["status"])
             .hexpand(true)
             .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
+        let fix_all = gtk::Button::builder().label("Fix all").css_classes(["q", "primary"]).build();
+        let fix_foot = hbox(8);
+        fix_foot.add_css_class("fix-foot");
+        fix_foot.append(&fix_hint);
+        fix_foot.append(&fix_all);
+        let fix_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .css_classes(["card", "fix-card"])
+            .width_request(FIX_LIST_W)
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        fix_card.append(&fix_scroll);
+        fix_card.append(&fix_foot);
+
+        // ---------- expanded panel
+        let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
         let close_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Close, 15))
-            .css_classes(["q", "icon"])
-            .halign(gtk::Align::End)
-            .hexpand(true)
+            .child(&doodle(Glyph::Close, 13))
+            .css_classes(["q", "icon", "soft", "round"])
+            .valign(gtk::Align::Center)
             .tooltip_text("Close")
             .build();
-        let header = hbox(8);
-        header.add_css_class("layer");
-        header.add_css_class("head");
-        header.append(&panel_mark);
-        header.append(&title);
-        header.append(&close_btn);
+        let header = gtk::CenterBox::builder().css_classes(["head"]).build();
+        header.set_start_widget(Some(&NibMark::new(16).area));
+        header.set_center_widget(Some(&title));
+        header.set_end_widget(Some(&close_btn));
 
         // A full-width segmented control with four equal tabs.
         let chip_row = hbox(2);
@@ -137,40 +186,89 @@ impl Ui {
                 (a, b)
             })
             .collect();
+        let tabs = gtk::Box::builder().css_classes(["tabs"]).build();
+        tabs.append(&chip_row);
 
+        // Messages and the proofread text.
         let result = gtk::Label::builder()
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .yalign(0.0)
+            .hexpand(true)
             .selectable(false) // a selectable label would hijack the primary selection
             .css_classes(["result"])
             .build();
+        let result_box = gtk::Box::builder().css_classes(["result-box"]).build();
+        result_box.append(&result);
+        let proof_rows = rows_box();
+        proof_rows.set_visible(false);
+
+        // The rewrites, one row each.
+        let opt_box = rows_box();
+        opt_box.set_visible(false);
+        let opts: Vec<OptRow> = (0..MAX_OPTIONS)
+            .map(|i| {
+                let badge = gtk::Label::builder()
+                    .label((i + 1).to_string())
+                    .css_classes(["badge"])
+                    .valign(gtk::Align::Start)
+                    .build();
+                let text = gtk::Label::builder()
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .css_classes(["result"])
+                    .build();
+                let row = hbox(10);
+                row.append(&badge);
+                row.append(&text);
+                let btn = gtk::Button::builder().child(&row).css_classes(["row", "opt"]).visible(false).build();
+                if i > 0 {
+                    btn.add_css_class("divided");
+                }
+                opt_box.append(&btn);
+                OptRow { btn, text }
+            })
+            .collect();
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["content"])
+            .build();
+        content.append(&result_box);
+        content.append(&proof_rows);
+        content.append(&opt_box);
+        // The scroller also keeps long text from widening the panel.
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(176)
-            .child(&result)
+            .max_content_height(300)
+            .child(&content)
             .build();
-        let result_box = gtk::Box::builder().css_classes(["result-box"]).build();
-        result_box.append(&scroller);
-        scroller.set_hexpand(true);
 
+        // Status sits at the left of the footer, next to the actions it describes.
+        let status = gtk::Label::builder()
+            .css_classes(["status"])
+            .hexpand(true)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
         let download_btn = gtk::Button::builder()
             .label("Download model")
             .css_classes(["q", "primary"])
             .visible(false)
             .build();
         let retry_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Retry, 15))
-            .css_classes(["q", "icon"])
-            .tooltip_text("Try again")
+            .child(&doodle(Glyph::Retry, 14))
+            .css_classes(["q", "icon", "soft"])
+            .tooltip_text("Write new options")
             .build();
-        let copy2_btn = gtk::Button::builder().label("Copy").css_classes(["q"]).build();
+        let copy2_btn = gtk::Button::builder().label("Copy").css_classes(["q", "soft"]).build();
         let replace_btn = gtk::Button::builder().label("Replace").css_classes(["q", "primary"]).build();
-        let footer = hbox(4);
-        footer.add_css_class("layer");
-        footer.add_css_class("divided");
+        let footer = hbox(6);
         footer.add_css_class("foot");
         footer.append(&download_btn);
         footer.append(&status);
@@ -180,47 +278,53 @@ impl Ui {
 
         let panel = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .css_classes(["panel"])
-            .width_request(PANEL_W - 2) // the card's border makes up the rest
+            .css_classes(["card", "panel"])
+            .width_request(PANEL_W)
             .build();
-        let body = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .css_classes(["layer", "divided", "body"])
-            .build();
-        body.append(&chip_row);
-        body.append(&result_box);
         panel.append(&header);
-        panel.append(&body);
+        panel.append(&tabs);
+        panel.append(&scroller);
         panel.append(&footer);
 
         let stack = gtk::Stack::builder()
             .hhomogeneous(false)
             .vhomogeneous(false)
+            .halign(gtk::Align::Start)
             .transition_type(gtk::StackTransitionType::None)
             .build();
         stack.add_named(&bar, Some("bar"));
         stack.add_named(&panel, Some("panel"));
 
-        let card = gtk::Box::builder().css_classes(["card"]).build();
-        card.append(&stack);
-        win.set_child(Some(&card));
+        // The bar and its list of fixes are two cards, one under the other.
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        root.append(&stack);
+        root.append(&fix_card);
+        win.set_child(Some(&root));
 
         let trigger_auto = Cell::new(cfg.trigger == "auto");
+        let n_options = Cell::new(cfg.n_options());
         let ui = Rc::new(Self {
             trigger_auto,
+            n_options,
             home: RefCell::new(None),
             cfg,
             engine,
             win,
             layer,
-            card,
             stack,
             copy_label,
             bar_mark,
             fix_btn,
+            fix_count,
+            fix_card,
+            fix_rows,
+            fix_all,
             chips,
             result,
+            result_box,
+            proof_rows,
+            opt_box,
+            opts,
             status,
             replace_btn,
             retry_btn,
@@ -245,12 +349,14 @@ impl Ui {
         }));
         // Clone out first: a RefCell borrow in an `if let` scrutinee lives
         // through the block, and replace() needs to borrow mutably.
-        ui.fix_btn.connect_clicked(on(|ui| {
+        let fix_everything = |ui: &Rc<Ui>| {
             let fixed = ui.st.borrow().fixed.clone();
             if let Some(f) = fixed {
                 ui.replace(f);
             }
-        }));
+        };
+        ui.fix_btn.connect_clicked(on(fix_everything));
+        ui.fix_all.connect_clicked(on(fix_everything));
         ai_btn.connect_clicked(on(|ui| ui.open_panel()));
         close_btn.connect_clicked(on(|ui| ui.hide()));
         ui.retry_btn.connect_clicked(on(|ui| {
@@ -263,14 +369,12 @@ impl Ui {
             }
         }));
         ui.copy2_btn.connect_clicked(on(|ui| {
-            let result = ui.st.borrow().result.clone();
-            if let Some(r) = result {
+            if let Some(r) = ui.current_result() {
                 ui.copy_and_close(r);
             }
         }));
         ui.replace_btn.connect_clicked(on(|ui| {
-            let result = ui.st.borrow().result.clone();
-            if let Some(r) = result {
+            if let Some(r) = ui.current_result() {
                 ui.replace(r);
             }
         }));
@@ -284,6 +388,25 @@ impl Ui {
                 }
             });
         }
+        for (slot, o) in ui.opts.iter().enumerate() {
+            let w = Rc::downgrade(&ui);
+            o.btn.connect_clicked(move |_| {
+                if let Some(ui) = w.upgrade() {
+                    ui.select(slot)
+                }
+            });
+        }
+
+        // Pointing at Fix lists what it would change.
+        let over_fix = gtk::EventControllerMotion::new();
+        let w = Rc::downgrade(&ui);
+        over_fix.connect_enter(move |_, _, _| {
+            if let Some(ui) = w.upgrade() {
+                let any = !ui.st.borrow().bar_fixes.is_empty();
+                ui.fix_card.set_visible(any && !ui.on_panel());
+            }
+        });
+        ui.fix_btn.add_controller(over_fix);
 
         let motion = gtk::EventControllerMotion::new();
         let w = Rc::downgrade(&ui);
@@ -301,7 +424,7 @@ impl Ui {
                 ui.arm_hide(ms);
             }
         });
-        ui.card.add_controller(motion);
+        root.add_controller(motion);
 
         // Engine events → UI
         ui.engine.submit(Job::WarmGrammar); // so the first Fix / Proofread is instant
@@ -389,7 +512,10 @@ impl Ui {
             let mut st = self.st.borrow_mut();
             st.text = text.clone();
             st.fixed = None;
-            st.result = None;
+            st.bar_fixes.clear();
+            st.fixes.clear();
+            st.keep.clear();
+            st.options.clear();
             st.action = None;
             st.busy = false;
             st.hovered = false;
@@ -399,6 +525,7 @@ impl Ui {
             st.target = window.map(|w| w.address).filter(|a| !a.is_empty());
         }
         self.fix_btn.set_visible(false);
+        self.fix_card.set_visible(false);
         self.copy_label.set_text("Copy");
         self.bar_mark.reveal();
         self.stack.set_visible_child_name("bar");
@@ -409,6 +536,7 @@ impl Ui {
     }
 
     fn open_panel(self: &Rc<Self>) {
+        self.fix_card.set_visible(false);
         self.stack.set_visible_child_name("panel");
         self.cancel_hide();
         self.run(Action::Proofread);
@@ -418,27 +546,68 @@ impl Ui {
 
     fn run(self: &Rc<Self>, action: Action) {
         let id = self.engine.next_id();
+        let n = self.n_options.get();
         let text = {
             let mut st = self.st.borrow_mut();
             st.action = Some(action);
             st.ai_req = id;
-            st.result = None;
+            st.fixes.clear();
+            st.keep.clear();
+            st.options = vec![None; n];
+            st.selected = 0;
             st.busy = true;
             st.text.clone()
         };
         for (a, b) in &self.chips {
-            if *a == action {
-                b.add_css_class("active");
-            } else {
-                b.remove_css_class("active");
-            }
+            set_class(b, "active", *a == action);
         }
-        self.show_result("", "placeholder");
-        self.result.set_text("Thinking…");
-        self.status.set_text("Generating…");
         self.download_btn.set_visible(false);
         self.set_actions_sensitive(false);
-        self.engine.submit(Job::Ai { id, action, text });
+        for (slot, o) in self.opts.iter().enumerate() {
+            o.btn.set_visible(false);
+            set_class(&o.btn, "selected", slot == 0);
+        }
+        if action == Action::Proofread {
+            // Spelling and grammar never need the model, so this is instant.
+            self.show_message("Checking…", "placeholder");
+            self.status.set_text("");
+            self.engine.submit(Job::Check { id, text });
+            return;
+        }
+        self.result_box.set_visible(false);
+        self.proof_rows.set_visible(false);
+        self.opt_box.set_visible(true);
+        let first = &self.opts[0];
+        first.text.set_text("Thinking…");
+        first.text.add_css_class("placeholder");
+        first.btn.set_visible(true);
+        self.status.set_text(&writing(0, n));
+        self.engine.submit(Job::Ai { id, action, text, options: n });
+    }
+
+    /// Picks which rewrite Copy and Replace use.
+    fn select(&self, slot: usize) {
+        let ready = {
+            let mut st = self.st.borrow_mut();
+            st.selected = slot;
+            st.options.get(slot).is_some_and(Option::is_some)
+        };
+        for (i, o) in self.opts.iter().enumerate() {
+            set_class(&o.btn, "selected", i == slot);
+        }
+        self.replace_btn.set_sensitive(ready);
+        self.copy2_btn.set_sensitive(ready);
+    }
+
+    /// The text Copy and Replace act on: the proofread text with the ticked
+    /// fixes, or the picked rewrite.
+    fn current_result(&self) -> Option<String> {
+        let st = self.st.borrow();
+        match st.action? {
+            Action::Proofread if st.busy => None,
+            Action::Proofread => Some(grammar::apply(&st.text, &st.fixes, &st.keep)),
+            _ => st.options.get(st.selected).cloned().flatten(),
+        }
     }
 
     /// The window shown when Nibrift is opened from the app launcher.
@@ -458,21 +627,21 @@ impl Ui {
         let window = gtk::ApplicationWindow::builder()
             .application(&app)
             .title("Nibrift")
-            .default_width(360)
+            .default_width(372)
             .resizable(false)
             .hide_on_close(true) // closing the window must not stop the service
             .css_classes(["nibrift-app"])
             .build();
 
         let close = gtk::Button::builder()
-            .child(&doodle(Glyph::Close, 15))
-            .css_classes(["q", "icon"])
+            .child(&doodle(Glyph::Close, 13))
+            .css_classes(["q", "icon", "soft", "round"])
             .valign(gtk::Align::Center)
             .tooltip_text("Close")
             .build();
         let name = gtk::Label::builder().label("Nibrift").css_classes(["home-title"]).build();
         let heading = hbox(8);
-        heading.append(&icon_tile(18));
+        heading.append(&NibMark::new(16).area);
         heading.append(&name);
         // A real header bar, so the window can be dragged on any desktop. The close
         // button is ours because tiling setups often configure no window buttons.
@@ -492,6 +661,35 @@ impl Ui {
                 config::save_trigger(s.is_active());
             }
         });
+
+        // How many rewrites to offer: a small 1 / 2 / 3 toggle.
+        let counts = hbox(2);
+        counts.add_css_class("seg");
+        counts.add_css_class("small");
+        counts.set_valign(gtk::Align::Center);
+        let count_btns: Vec<gtk::Button> = (1..=MAX_OPTIONS)
+            .map(|n| {
+                let b = gtk::Button::builder().label(n.to_string()).css_classes(["chip"]).build();
+                set_class(&b, "active", n == self.n_options.get());
+                counts.append(&b);
+                b
+            })
+            .collect();
+        for (i, b) in count_btns.iter().enumerate() {
+            let w = Rc::downgrade(self);
+            let all: Vec<_> = count_btns.iter().map(|b| b.downgrade()).collect();
+            b.connect_clicked(move |_| {
+                let Some(ui) = w.upgrade() else { return };
+                ui.n_options.set(i + 1);
+                config::save_options(i + 1);
+                for (k, other) in all.iter().enumerate() {
+                    if let Some(other) = other.upgrade() {
+                        set_class(&other, "active", k == i);
+                    }
+                }
+            });
+        }
+
         let model = self.cfg.model_path();
         let model_name = model.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let model_state = if model.is_file() { model_name } else { "Not installed".to_string() };
@@ -500,7 +698,11 @@ impl Ui {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["status"])
             .build();
-        let quit = gtk::Button::builder().label("Quit Nibrift").css_classes(["q"]).halign(gtk::Align::End).build();
+        let quit = gtk::Button::builder()
+            .label("Quit Nibrift")
+            .css_classes(["q", "soft"])
+            .halign(gtk::Align::End)
+            .build();
         let a = app.clone();
         quit.connect_clicked(move |_| a.quit());
         let hint = gtk::Label::builder()
@@ -510,16 +712,20 @@ impl Ui {
             .css_classes(["status"])
             .build();
         let footer = hbox(8);
+        footer.add_css_class("home-foot");
         footer.append(&hint);
         footer.append(&quit);
 
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
+            .spacing(16)
             .css_classes(["home"])
             .build();
-        body.append(&home_group("Popup", &home_row("Show popup on selection", &toggle)));
-        body.append(&home_group("Writing", &home_row("AI model", &model_value)));
+        body.append(&home_group("Popup", &[home_row("Show popup on selection", &toggle)]));
+        body.append(&home_group(
+            "Writing",
+            &[home_row("Options per rewrite", &counts), home_row("AI model", &model_value)],
+        ));
         body.append(&footer);
         window.set_child(Some(&body));
 
@@ -552,55 +758,111 @@ impl Ui {
             (st.ai_req, st.check_req)
         };
         match ev {
-            Event::Checked { id, fixed, issues } if id == check_req => {
+            Event::Checked { id, fixed, fixes } if id == check_req => {
                 if std::mem::take(&mut self.st.borrow_mut().fix_in_place) {
-                    if issues > 0 {
+                    if !fixes.is_empty() {
                         self.replace(fixed);
                     }
                     return;
                 }
-                if issues > 0 && fixed != self.st.borrow().text {
-                    self.fix_btn.set_label(&format!("Fix {issues}"));
+                let n = fixes.len();
+                if n > 0 && fixed != self.st.borrow().text {
+                    self.fix_count.set_text(&n.to_string());
                     self.fix_btn.set_tooltip_text(Some(&format!(
-                        "Apply {issues} spelling/grammar fix{}",
-                        if issues == 1 { "" } else { "es" }
+                        "Apply {n} spelling/grammar fix{}",
+                        if n == 1 { "" } else { "es" }
                     )));
+                    self.fix_all.set_label(&if n == 1 { "Fix it".to_string() } else { format!("Fix all {n}") });
+                    {
+                        let mut st = self.st.borrow_mut();
+                        st.fixed = Some(fixed);
+                        st.bar_fixes = fixes;
+                    }
+                    self.fill_fix_list();
                     self.fix_btn.set_visible(true);
-                    self.st.borrow_mut().fixed = Some(fixed);
                 }
             }
-            Event::Partial { id, text } if id == ai_req => {
-                if !text.trim().is_empty() {
-                    self.show_result(&text, "");
-                }
-            }
-            Event::Done { id, text } if id == ai_req => {
-                let unchanged = text.trim() == self.st.borrow().text.trim();
+            // Proofread in Writing Tools.
+            Event::Checked { id, fixes, .. } if id == ai_req => {
+                let none = fixes.is_empty();
                 {
                     let mut st = self.st.borrow_mut();
                     st.busy = false;
-                    st.result = Some(text.clone());
+                    st.keep = vec![true; fixes.len()];
+                    st.fixes = fixes;
                 }
-                if text.trim().is_empty() {
-                    self.status.set_text("");
-                    self.show_result("The model returned nothing. Try again.", "error");
-                    self.retry_btn.set_sensitive(true);
-                    return;
-                }
-                self.show_result(&text, "");
-                self.status.set_text(if unchanged { "Looks good ✓" } else { "" });
+                self.fill_proof_rows();
+                self.render_proof();
+                self.status.set_text(if none { "Looks good ✓" } else { "Untick any to keep yours" });
                 self.set_actions_sensitive(true);
             }
+            Event::Partial { id, slot, text } if id == ai_req => {
+                if let Some(o) = self.opts.get(slot).filter(|_| !text.trim().is_empty()) {
+                    o.text.set_text(&text);
+                    o.text.remove_css_class("placeholder");
+                    o.btn.set_visible(true);
+                    self.status.set_text(&writing(slot, self.st.borrow().options.len()));
+                }
+            }
+            Event::Ready { id, slot, text } if id == ai_req => {
+                let Some(o) = self.opts.get(slot) else { return };
+                o.text.set_text(&text);
+                o.text.remove_css_class("placeholder");
+                o.btn.set_visible(true);
+                let selected = {
+                    let mut st = self.st.borrow_mut();
+                    if let Some(place) = st.options.get_mut(slot) {
+                        *place = Some(text);
+                    }
+                    // Move off an option that never arrived.
+                    if st.options.get(st.selected).is_none_or(Option::is_none) && slot > st.selected {
+                        st.selected = slot;
+                    }
+                    st.selected
+                };
+                self.select(selected);
+            }
+            Event::Dropped { id, slot } if id == ai_req => {
+                if let Some(o) = self.opts.get(slot) {
+                    o.btn.set_visible(false);
+                }
+            }
+            Event::Done { id } if id == ai_req => {
+                let (first_ready, selected_ready, unchanged) = {
+                    let mut st = self.st.borrow_mut();
+                    st.busy = false;
+                    let first = st.options.iter().position(Option::is_some);
+                    let picked = st.options.get(st.selected).cloned().flatten();
+                    let same = picked.as_ref().is_some_and(|p| p.trim() == st.text.trim());
+                    (first, picked.is_some(), same)
+                };
+                self.status.set_text(if unchanged { "Looks good ✓" } else { "" });
+                self.retry_btn.set_sensitive(true);
+                match first_ready {
+                    None => self.show_message("The model returned nothing. Try again.", "error"),
+                    Some(slot) if !selected_ready => self.select(slot),
+                    Some(_) => {}
+                }
+            }
             Event::Error { id, msg } if id == ai_req => {
-                self.st.borrow_mut().busy = false;
-                self.status.set_text("");
-                self.show_result(&msg, "error");
+                let any = {
+                    let mut st = self.st.borrow_mut();
+                    st.busy = false;
+                    st.options.iter().any(Option::is_some)
+                };
+                // Keep the options that did arrive; say what stopped the rest.
+                if any {
+                    self.status.set_text(&msg);
+                } else {
+                    self.status.set_text("");
+                    self.show_message(&msg, "error");
+                }
                 self.retry_btn.set_sensitive(true);
             }
             Event::ModelMissing { id } if id == ai_req => {
                 self.st.borrow_mut().busy = false;
                 self.status.set_text("");
-                self.show_result(
+                self.show_message(
                     "The on-device model isn't installed yet. It's a one-time ~400 MB \
                      download; after that everything runs locally and offline.",
                     "placeholder",
@@ -609,6 +871,82 @@ impl Ui {
             }
             _ => {} // stale event from an abandoned request
         }
+    }
+
+    // ------------------------------------------------------------- fix lists
+
+    /// Rebuilds the list under the bar. Clicking a row applies only that fix.
+    fn fill_fix_list(self: &Rc<Self>) {
+        clear(&self.fix_rows);
+        let fixes = self.st.borrow().bar_fixes.clone();
+        for (i, fix) in fixes.iter().enumerate() {
+            let row = fix_row(fix, false);
+            if i > 0 {
+                row.add_css_class("divided");
+            }
+            let w = Rc::downgrade(self);
+            row.connect_clicked(move |_| {
+                let Some(ui) = w.upgrade() else { return };
+                let text = {
+                    let st = ui.st.borrow();
+                    let only: Vec<bool> = (0..st.bar_fixes.len()).map(|k| k == i).collect();
+                    grammar::apply(&st.text, &st.bar_fixes, &only)
+                };
+                ui.replace(text);
+            });
+            self.fix_rows.append(&row);
+        }
+    }
+
+    /// Rebuilds Proofread's list. Clicking a row ticks or unticks that fix.
+    fn fill_proof_rows(self: &Rc<Self>) {
+        clear(&self.proof_rows);
+        let fixes = self.st.borrow().fixes.clone();
+        for (i, fix) in fixes.iter().enumerate() {
+            let row = fix_row(fix, true);
+            if i > 0 {
+                row.add_css_class("divided");
+            }
+            let w = Rc::downgrade(self);
+            row.connect_clicked(move |row| {
+                let Some(ui) = w.upgrade() else { return };
+                let kept = {
+                    let mut st = ui.st.borrow_mut();
+                    let Some(k) = st.keep.get_mut(i) else { return };
+                    *k = !*k;
+                    *k
+                };
+                set_class(row, "off", !kept);
+                ui.render_proof();
+            });
+            self.proof_rows.append(&row);
+        }
+    }
+
+    /// Shows the proofread text with every ticked fix applied and underlined.
+    fn render_proof(&self) {
+        let st = self.st.borrow();
+        let chars: Vec<char> = st.text.chars().collect();
+        let esc = |s: &str| glib::markup_escape_text(s).to_string();
+        let plain = |from: usize, to: usize| esc(&chars[from..to].iter().collect::<String>());
+        let mut markup = String::new();
+        let mut at = 0;
+        for (fix, keep) in st.fixes.iter().zip(&st.keep) {
+            if !keep || fix.start < at || fix.end > chars.len() {
+                continue;
+            }
+            markup.push_str(&plain(at, fix.start));
+            markup.push_str(&format!("<u>{}</u>", esc(&fix.new)));
+            at = fix.end;
+        }
+        markup.push_str(&plain(at, chars.len()));
+        self.result.set_markup(&markup);
+        for c in ["placeholder", "error"] {
+            self.result.remove_css_class(c);
+        }
+        self.result_box.set_visible(true);
+        self.opt_box.set_visible(false);
+        self.proof_rows.set_visible(!st.fixes.is_empty());
     }
 
     // --------------------------------------------------------------- actions
@@ -680,7 +1018,7 @@ impl Ui {
     fn start_download(self: &Rc<Self>) {
         self.st.borrow_mut().downloading = true;
         self.download_btn.set_visible(false);
-        self.show_result("Downloading the on-device model…", "placeholder");
+        self.show_message("Downloading the on-device model…", "placeholder");
         let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
         let (url, path) = (self.cfg.model_url.clone(), self.cfg.model_path());
         let part = download::part_path(&path);
@@ -703,7 +1041,7 @@ impl Ui {
                             }
                         }
                         Err(e) => {
-                            ui.show_result(&format!("Download failed: {e}"), "error");
+                            ui.show_message(&format!("Download failed: {e}"), "error");
                             ui.download_btn.set_visible(true);
                         }
                     }
@@ -726,6 +1064,7 @@ impl Ui {
             st.busy = false;
             st.ai_req = 0;
         }
+        self.fix_card.set_visible(false);
         self.win.set_visible(false);
     }
 
@@ -735,15 +1074,15 @@ impl Ui {
         self.stack.visible_child_name().as_deref() == Some("panel")
     }
 
-    fn show_result(&self, text: &str, class: &str) {
+    /// Shows a message (progress, an error) in place of any results.
+    fn show_message(&self, text: &str, class: &str) {
         self.result.set_text(text);
         for c in ["placeholder", "error"] {
-            if c == class {
-                self.result.add_css_class(c);
-            } else {
-                self.result.remove_css_class(c);
-            }
+            set_class(&self.result, c, c == class);
         }
+        self.result_box.set_visible(true);
+        self.proof_rows.set_visible(false);
+        self.opt_box.set_visible(false);
     }
 
     fn set_actions_sensitive(&self, on: bool) {
@@ -888,6 +1227,8 @@ const DARK: &str = "
 @define-color nb_error #ff8a80;
 @define-color nb_switch_off #3a3a3c;
 @define-color nb_knob_off #a8a8ab;
+@define-color nb_row #303033;
+@define-color nb_badge #3a3a3d;
 ";
 
 fn load_css() {
@@ -919,15 +1260,78 @@ fn home_row(title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
     row
 }
 
-/// A labeled group of settings rows.
-fn home_group(title: &str, row: &gtk::Box) -> gtk::Box {
+/// A titled group of settings rows.
+fn home_group(title: &str, rows: &[gtk::Box]) -> gtk::Box {
     let label = gtk::Label::builder().label(title).xalign(0.0).css_classes(["group-label"]).build();
-    let rows = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rows"]).build();
-    rows.append(row);
-    let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    let list = rows_box();
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            row.add_css_class("divided");
+        }
+        list.append(row);
+    }
+    let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
     group.append(&label);
-    group.append(&rows);
+    group.append(&list);
     group
+}
+
+/// A rounded list of rows; the corners clip the rows' hover background.
+fn rows_box() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["rows"])
+        .overflow(gtk::Overflow::Hidden)
+        .build()
+}
+
+/// One fix as a row: "old -> new", its kind, and optionally a tick.
+fn fix_row(fix: &Fix, tick: bool) -> gtk::Button {
+    let shown = |s: &str| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if s.is_empty() { "(nothing)".to_string() } else { s }
+    };
+    let label = |text: &str, class: &str| {
+        gtk::Label::builder()
+            .label(text)
+            .css_classes([class])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(18)
+            .build()
+    };
+    let old = label("", "old");
+    old.set_markup(&format!("<s>{}</s>", glib::markup_escape_text(&shown(&fix.old))));
+    let kind = gtk::Label::builder().label(fix.kind).css_classes(["status"]).hexpand(true).xalign(1.0).build();
+    let row = hbox(8);
+    if tick {
+        let mark = gtk::Box::builder().css_classes(["tick"]).valign(gtk::Align::Center).build();
+        mark.append(&doodle(Glyph::Check, 12));
+        row.append(&mark);
+    }
+    row.append(&old);
+    row.append(&label("→", "arrow"));
+    row.append(&label(&shown(&fix.new), "new"));
+    row.append(&kind);
+    gtk::Button::builder().child(&row).css_classes(["row"]).build()
+}
+
+fn clear(list: &gtk::Box) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+}
+
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+/// Footer text while option `slot` of `n` is being written.
+fn writing(slot: usize, n: usize) -> String {
+    if n <= 1 { "Generating…".to_string() } else { format!("Writing {} of {n}", slot + 1) }
 }
 
 fn hbox(spacing: i32) -> gtk::Box {
@@ -948,69 +1352,48 @@ struct Stroke {
     curves: &'static [[f64; 6]],
 }
 
-/// The cracked disc of dist/nibrift.svg in the icon's 512 units, as its two halves.
-/// Straight edges are curves whose control points sit on their end points.
-const MARK: &[Stroke] = &[
-    Stroke {
-        start: (410.0, 200.0),
-        curves: &[
-            [381.0, 120.0, 296.0, 76.0, 214.0, 98.0],
-            [131.0, 120.0, 80.0, 201.0, 94.0, 284.0],
-            [94.0, 284.0, 238.0, 206.0, 238.0, 206.0],
-            [238.0, 206.0, 268.0, 262.0, 268.0, 262.0],
-        ],
-    },
-    Stroke {
-        start: (110.0, 330.0),
-        curves: &[
-            [145.0, 400.0, 225.0, 435.0, 300.0, 414.0],
-            [375.0, 393.0, 425.0, 322.0, 420.0, 245.0],
-            [420.0, 245.0, 280.0, 306.0, 280.0, 306.0],
-            [280.0, 306.0, 250.0, 250.0, 250.0, 250.0],
-        ],
-    },
-];
-/// The disc's width in the icon's 512 units.
-const MARK_SPAN: f64 = 328.0;
-
-/// Centres the mark in a `side` square and returns its scale, sized so the disc's
-/// width and centre land on whole device pixels.
-fn place_mark(cr: &gtk::cairo::Context, side: f64, scale: f64, crop: f64) -> f64 {
-    let span = (side * scale * MARK_SPAN / crop).round().max(1.0);
-    let s = span / (MARK_SPAN * scale);
-    let centre = (side * scale / 2.0).round() / scale;
-    cr.translate(centre - 256.0 * s, centre - 256.0 * s);
-    s
+/// Traces the nib of dist/nibrift.svg in its 100-unit box, tip down, with the
+/// breather hole as a second outline (fill with the even-odd rule).
+fn nib_path(cr: &gtk::cairo::Context) {
+    cr.move_to(38.0, 12.0);
+    cr.line_to(62.0, 12.0);
+    cr.curve_to(64.667, 12.0, 66.5, 13.333, 67.5, 16.0);
+    cr.curve_to(74.0, 32.0, 78.0, 44.0, 74.0, 56.0);
+    cr.curve_to(70.0, 68.0, 58.0, 82.0, 50.0, 92.0);
+    cr.curve_to(42.0, 82.0, 30.0, 68.0, 26.0, 56.0);
+    cr.curve_to(22.0, 44.0, 26.0, 32.0, 32.5, 16.0);
+    cr.curve_to(33.5, 13.333, 35.333, 12.0, 38.0, 12.0);
+    cr.close_path();
+    cr.new_sub_path();
+    cr.arc(50.0, 50.0, 8.0, 0.0, std::f64::consts::TAU);
+    cr.close_path();
 }
 
-/// Fills the mark at scale `s` in `tone`, shifted `by` down and to the right.
-fn paint_mark(cr: &gtk::cairo::Context, s: f64, tone: Rgb, by: f64) {
-    let at = |v: f64| v * s + by;
-    for piece in MARK {
-        cr.move_to(at(piece.start.0), at(piece.start.1));
-        for c in piece.curves {
-            cr.curve_to(at(c[0]), at(c[1]), at(c[2]), at(c[3]), at(c[4]), at(c[5]));
-        }
-        cr.close_path();
-    }
+/// Fills the nib in `tone`, turned to writing angle, in a `side` square.
+fn paint_nib(cr: &gtk::cairo::Context, side: f64, tone: Rgb) {
+    let _ = cr.save();
+    cr.scale(side / 100.0, side / 100.0);
+    cr.translate(50.0, 50.0);
+    cr.rotate(40.0_f64.to_radians());
+    cr.translate(-50.0, -50.0);
+    nib_path(cr);
+    cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
     cr.set_source_rgb(tone.0, tone.1, tone.2);
     let _ = cr.fill();
+    let _ = cr.restore();
 }
 
 /// Limits drawing to the part of the mark a wipe has reached. Its edge leans at the
-/// pen-cut angle, 24 units across per 64 down.
-fn clip_wipe(cr: &gtk::cairo::Context, s: f64, edge: f64) {
-    let at = |y: f64| (edge - (y - 256.0) * 0.375) * s;
-    cr.move_to(-600.0 * s, -400.0 * s);
-    cr.line_to(at(-400.0), -400.0 * s);
-    cr.line_to(at(900.0), 900.0 * s);
-    cr.line_to(-600.0 * s, 900.0 * s);
+/// pen-cut angle, 3 units across per 8 down.
+fn clip_wipe(cr: &gtk::cairo::Context, side: f64, edge: f64) {
+    let s = side / 100.0;
+    let at = |y: f64| (edge - (y - 50.0) * 0.375) * s;
+    cr.move_to(-100.0 * s, -100.0 * s);
+    cr.line_to(at(-100.0), -100.0 * s);
+    cr.line_to(at(200.0), 200.0 * s);
+    cr.line_to(-100.0 * s, 200.0 * s);
     cr.close_path();
     cr.clip();
-}
-
-fn device_scale(area: &gtk::DrawingArea) -> f64 {
-    area.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale())
 }
 
 /// The clean button icons, in a 24-unit box centred on (12, 12).
@@ -1019,6 +1402,7 @@ enum Glyph {
     Copy,
     Close,
     Retry,
+    Check,
 }
 
 impl Glyph {
@@ -1048,6 +1432,10 @@ impl Glyph {
                 Stroke { start: (6.5, 6.5), curves: &[[10.0, 10.0, 14.0, 14.0, 17.5, 17.5]] },
                 Stroke { start: (17.5, 6.5), curves: &[[14.0, 10.0, 10.0, 14.0, 6.5, 17.5]] },
             ],
+            Glyph::Check => &[Stroke {
+                start: (5.5, 12.5),
+                curves: &[[7.5, 14.5, 8.5, 15.5, 10.0, 17.0], [13.0, 13.5, 16.0, 10.5, 18.5, 7.5]],
+            }],
             Glyph::Retry => &[
                 Stroke {
                     start: (19.0, 13.0),
@@ -1113,22 +1501,16 @@ const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
 
 /// How long the mark takes to wipe in.
 const REVEAL_MS: f64 = 240.0;
-/// The app icon's tile and layers, matching dist/nibrift.svg.
-const TILE: Rgb = rgb(0x2b, 0x1a, 0x20);
-const TONE_BACK: Rgb = rgb(0x6e, 0x34, 0x45);
-const TONE_MID: Rgb = rgb(0xb8, 0x58, 0x70);
+/// The mark's colour inside the app.
 const TONE_TOP: Rgb = rgb(0xff, 0x9a, 0xac);
 /// Each layer of the wipe: tone and delay as a fraction of the animation. The two
 /// copies lead in darker shades of the mark, fading toward the popup's background.
 const WIPE: [(Rgb, f64); 3] = [(rgb(0x5a, 0x3e, 0x43), 0.0), (rgb(0x9f, 0x64, 0x6f), 0.1), (TONE_TOP, 0.22)];
-/// Where the wipe's edge starts and ends, in the icon's units.
-const WIPE_FROM: f64 = 20.0;
-const WIPE_TO: f64 = 510.0;
-/// The side of the square around the bare mark, in the icon's 512 units. The mark
-/// fills its button so the hover background is centred on it.
-const MARK_CROP: f64 = 640.0;
+/// Where the wipe's edge starts and ends, in the mark's 100 units.
+const WIPE_FROM: f64 = 0.0;
+const WIPE_TO: f64 = 125.0;
 
-/// The bare disc, with no tile. Darker copies of it can wipe in ahead of the full colour.
+/// The bare nib, with no tile. Darker copies of it can wipe in ahead of the full colour.
 #[derive(Clone)]
 struct NibMark {
     area: gtk::DrawingArea,
@@ -1142,19 +1524,19 @@ impl NibMark {
         let area = drawing(size);
         let shown = Rc::new(Cell::new(1.0_f64));
         let progress = shown.clone();
-        area.set_draw_func(move |area, cr, w, h| {
-            let s = place_mark(cr, w.min(h) as f64, device_scale(area), MARK_CROP);
+        area.set_draw_func(move |_, cr, w, h| {
+            let side = w.min(h) as f64;
             let t = progress.get();
             if t >= 1.0 {
-                paint_mark(cr, s, TONE_TOP, 0.0);
+                paint_nib(cr, side, TONE_TOP);
                 return;
             }
             for (tone, delay) in WIPE {
                 let local = ((t - delay) / (1.0 - delay)).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - local).powi(3);
                 let _ = cr.save();
-                clip_wipe(cr, s, WIPE_FROM + (WIPE_TO - WIPE_FROM) * eased);
-                paint_mark(cr, s, tone, 0.0);
+                clip_wipe(cr, side, WIPE_FROM + (WIPE_TO - WIPE_FROM) * eased);
+                paint_nib(cr, side, tone);
                 let _ = cr.restore();
             }
         });
@@ -1185,30 +1567,4 @@ impl NibMark {
             }
         });
     }
-}
-
-/// The full app icon, matching dist/nibrift.svg at every size.
-fn icon_tile(size: i32) -> gtk::DrawingArea {
-    use std::f64::consts::{FRAC_PI_2, PI};
-    let da = drawing(size);
-    da.set_draw_func(|da, cr, w, h| {
-        let side = w.min(h) as f64;
-        let r = side * 114.0 / 512.0;
-        cr.new_sub_path();
-        cr.arc(side - r, r, r, -FRAC_PI_2, 0.0);
-        cr.arc(side - r, side - r, r, 0.0, FRAC_PI_2);
-        cr.arc(r, side - r, r, FRAC_PI_2, PI);
-        cr.arc(r, r, r, PI, PI + FRAC_PI_2);
-        cr.close_path();
-        cr.set_source_rgb(TILE.0, TILE.1, TILE.2);
-        let _ = cr.fill();
-        let scale = device_scale(da);
-        let s = place_mark(cr, side, scale, 512.0);
-        // Keep each layer's step on whole device pixels.
-        let step = (22.0 * s * scale).round().max(1.0) / scale;
-        paint_mark(cr, s, TONE_BACK, step);
-        paint_mark(cr, s, TONE_MID, 0.0);
-        paint_mark(cr, s, TONE_TOP, -step);
-    });
-    da
 }
