@@ -392,7 +392,13 @@ pub fn faithful(original: &str, rewrite: &str) -> bool {
         }
         all.iter().filter(|w| to.contains(w)).count() as f64 / all.len() as f64
     };
-    if share(&was, &now) < 0.4 || share(&now, &was) < 0.4 {
+    // Half of what the original said has to be there, and the rewrite may not
+    // drift further than that from it either.
+    if share(&was, &now) < 0.5 || share(&now, &was) < 0.4 {
+        return false;
+    }
+    // Much shorter means a clause was dropped, not rephrased.
+    if was.len() >= 6 && now.len() * 5 < was.len() * 3 {
         return false;
     }
 
@@ -442,6 +448,16 @@ mod tests {
         assert!(!faithful(bug, "Let me know if there's anything else I can help with."));
         assert!(!faithful(bug, "Should we have shipped the update yesterday due to a bug?"));
         assert!(!faithful(bug, "Sure, I think we should have shipped the update yesterday, but there was a bug."));
+    }
+
+    #[test]
+    fn rejects_a_dropped_clause() {
+        let was = "Don't need that and all, just make it like\nbefore look itself";
+        assert!(!faithful(was, "Make it like\nBefore looking itself."));
+        assert!(faithful(was, "Do not need that and all, just make it like\nbefore look itself"));
+        let long = "The new feature is not working well on mobile and customers are complaining about it.";
+        assert!(faithful(long, "Customers are complaining about the new feature not working well on mobile."));
+        assert!(!faithful(long, "The new feature is not working well."));
     }
 
     #[test]
