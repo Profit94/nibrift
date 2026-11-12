@@ -72,7 +72,7 @@ pub struct Ui {
     copy_label: gtk::Label,
     bar_mark: NibMark,
     fix_btn: gtk::Button,
-    fix_count: gtk::Label,
+    fix_count: Badge,
     fix_card: gtk::Box,
     fix_rows: gtk::Box,
     fix_all: gtk::Button,
@@ -115,10 +115,10 @@ impl Ui {
         // ---------- compact bar
         let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
         copy_btn.set_tooltip_text(Some("Copy selection"));
-        let fix_count = gtk::Label::builder().css_classes(["badge", "count"]).valign(gtk::Align::Center).build();
+        let fix_count = Badge::new("", &["badge", "count"], gtk::Align::Center);
         let fix_inner = hbox(6);
         fix_inner.append(&gtk::Label::new(Some("Fix")));
-        fix_inner.append(&fix_count);
+        fix_inner.append(&fix_count.area);
         let fix_btn = gtk::Button::builder().child(&fix_inner).css_classes(["q", "fix"]).visible(false).build();
         let bar_mark = NibMark::new(16);
         let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "soft"]).build();
@@ -209,11 +209,7 @@ impl Ui {
         opt_box.set_visible(false);
         let opts: Vec<OptRow> = (0..MAX_OPTIONS)
             .map(|i| {
-                let badge = gtk::Label::builder()
-                    .label((i + 1).to_string())
-                    .css_classes(["badge"])
-                    .valign(gtk::Align::Start)
-                    .build();
+                let badge = Badge::new(&(i + 1).to_string(), &["badge"], gtk::Align::Start);
                 let text = gtk::Label::builder()
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
@@ -222,7 +218,7 @@ impl Ui {
                     .css_classes(["result"])
                     .build();
                 let row = hbox(10);
-                row.append(&badge);
+                row.append(&badge.area);
                 row.append(&text);
                 let btn = gtk::Button::builder().child(&row).css_classes(["row", "opt"]).visible(false).build();
                 if i > 0 {
@@ -1511,6 +1507,56 @@ const WIPE_FROM: f64 = 0.0;
 const WIPE_TO: f64 = 125.0;
 
 /// The bare nib, with no tile. Darker copies of it can wipe in ahead of the full colour.
+/// A number in a small disc. A label centres the font's line box, which leaves
+/// digits off-centre with many fonts, so this centres the drawn shape itself
+/// and looks the same whatever font the desktop uses.
+#[derive(Clone)]
+struct Badge {
+    area: gtk::DrawingArea,
+    text: Rc<RefCell<String>>,
+}
+
+impl Badge {
+    const SIZE: i32 = 18;
+    const FONT_PX: f64 = 11.0;
+
+    fn new(text: &str, classes: &[&str], valign: gtk::Align) -> Self {
+        let area = gtk::DrawingArea::builder()
+            .content_width(Self::SIZE)
+            .content_height(Self::SIZE)
+            .valign(valign)
+            .halign(gtk::Align::Center)
+            .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+            .build();
+        let text = Rc::new(RefCell::new(text.to_string()));
+        let shown = text.clone();
+        area.set_draw_func(move |da, cr, w, h| {
+            let text = shown.borrow();
+            let family = da.pango_context().font_description().and_then(|d| d.family());
+            let family = family.as_ref().and_then(|f| f.split(',').next()).unwrap_or("sans-serif").trim();
+            cr.select_font_face(family, gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
+            cr.set_font_size(Self::FONT_PX);
+            let Ok(ink) = cr.text_extents(&text) else { return };
+            let c = da.color();
+            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+            cr.move_to(
+                (w as f64 - ink.width()) / 2.0 - ink.x_bearing(),
+                (h as f64 - ink.height()) / 2.0 - ink.y_bearing(),
+            );
+            let _ = cr.show_text(&text);
+        });
+        Self { area, text }
+    }
+
+    fn set_text(&self, text: &str) {
+        // Two digits need a wider pill; one digit stays a circle.
+        let extra = text.chars().count().saturating_sub(1) as i32 * 7;
+        self.area.set_content_width(Self::SIZE + extra);
+        *self.text.borrow_mut() = text.to_string();
+        self.area.queue_draw();
+    }
+}
+
 #[derive(Clone)]
 struct NibMark {
     area: gtk::DrawingArea,

@@ -41,6 +41,11 @@ impl Llm {
         let _ = self.model();
     }
 
+    /// Loads the model if it isn't in memory yet.
+    pub fn load(&mut self) -> Result<(), String> {
+        self.model().map(|_| ())
+    }
+
     pub fn unload(&mut self) {
         self.model = None;
     }
@@ -52,7 +57,11 @@ impl Llm {
             }
             // Read the weights straight into llama.cpp's (repacked) buffers instead
             // of mmapping: otherwise a second, file-backed copy lingers in RSS.
-            let params = LlamaModelParams::default().with_use_mmap(false);
+            let mut params = LlamaModelParams::default().with_use_mmap(false);
+            // For benchmarking a GPU build: 0 keeps every layer on the CPU, 99 moves all to the GPU.
+            if let Some(n) = std::env::var("NIBRIFT_GPU_LAYERS").ok().and_then(|v| v.parse().ok()) {
+                params = params.with_n_gpu_layers(n);
+            }
             let m = LlamaModel::load_from_file(&self.backend, &self.path, &params)
                 .map_err(|e| format!("Could not load model: {e}"))?;
             self.model = Some(m);
@@ -60,24 +69,12 @@ impl Llm {
         Ok(self.model.as_ref().unwrap())
     }
 
-    /// Runs one chat turn at sampling temperature `temp`. The reply may not open
-    /// with the first word of any text in `avoid`, which is how several different
-    /// rewrites of one sentence are obtained from a model that tends to repeat
-    /// itself. `on_text` receives the full text generated so far
-    /// after each token. Returning `false` from it stops generation early.
-    pub fn generate(
-        &mut self,
-        system: &str,
-        user: &str,
-        max_tokens: usize,
-        temp: f32,
-        avoid: &[&str],
-        mut on_text: impl FnMut(&str) -> bool,
-    ) -> Result<String, String> {
+    /// Reads `system` and `user` into a fresh context, ready to be answered up
+    /// to `max_tokens` long. Reading the prompt is the slow part on a CPU, so
+    /// one `Prompt` serves every option written for the same text.
+    pub fn prompt(&self, system: &str, user: &str, max_tokens: usize) -> Result<Prompt<'_>, String> {
         let threads = self.threads;
-        self.model()?;
-        let model = self.model.as_ref().unwrap();
-        let backend = &self.backend;
+        let model = self.model.as_ref().ok_or("model-missing")?;
 
         let msgs = [
             LlamaChatMessage::new("system".into(), system.into()).map_err(|e| e.to_string())?,
@@ -91,10 +88,9 @@ impl Llm {
             prompt.push_str("<think>\n\n</think>\n\n");
         }
 
-        let vocab = model.vocab();
-        let tokens = vocab.tokenize(prompt.as_bytes(), true, true);
+        let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
         let budget = MAX_CTX.saturating_sub(tokens.len());
-        if budget < 16 {
+        if budget < 16 || tokens.is_empty() {
             return Err("That selection is too long for the local model.".into());
         }
         let max_tokens = max_tokens.min(budget);
@@ -105,7 +101,7 @@ impl Llm {
             .with_n_batch(N_BATCH as u32)
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
-        let mut ctx = model.new_context(backend, ctx_params).map_err(|e| e.to_string())?;
+        let mut ctx = model.new_context(&self.backend, ctx_params).map_err(|e| e.to_string())?;
 
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let last = tokens.len() - 1;
@@ -117,6 +113,48 @@ impl Llm {
             }
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
         }
+        Ok(Prompt { model, ctx, batch, len: tokens.len(), last: tokens[last], max_tokens, used: false })
+    }
+}
+
+/// A prompt the model has already read; see `Llm::prompt`.
+pub struct Prompt<'a> {
+    model: &'a LlamaModel,
+    ctx: llama_cpp_2::context::LlamaContext<'a>,
+    batch: LlamaBatch<'a>,
+    /// Number of prompt tokens, and the final one.
+    len: usize,
+    last: llama_cpp_2::token::LlamaToken,
+    max_tokens: usize,
+    /// An earlier answer is still in the context and has to be dropped first.
+    used: bool,
+}
+
+impl Prompt<'_> {
+    /// Writes one answer at sampling temperature `temp`. The reply may not open
+    /// with the first word of any text in `avoid`, which is how several different
+    /// rewrites of one sentence are obtained from a model that tends to repeat
+    /// itself. `on_text` receives the full text generated so far
+    /// after each token. Returning `false` from it stops generation early.
+    pub fn generate(
+        &mut self,
+        temp: f32,
+        avoid: &[&str],
+        mut on_text: impl FnMut(&str) -> bool,
+    ) -> Result<String, String> {
+        let model = self.model;
+        let vocab = model.vocab();
+        let (ctx, batch) = (&mut self.ctx, &mut self.batch);
+        if self.used {
+            // Forget the previous answer and re-read only the prompt's last token.
+            let at = (self.len - 1) as u32;
+            ctx.clear_kv_cache_seq(Some(0), Some(at), None).map_err(|e| e.to_string())?;
+            batch.clear();
+            batch.add(self.last, at as i32, &[0], true).map_err(|e| e.to_string())?;
+            ctx.decode(batch).map_err(|e| e.to_string())?;
+        }
+        self.used = true;
+        let max_tokens = self.max_tokens;
 
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -146,11 +184,11 @@ impl Llm {
         let mut opening = (!banned.is_empty()).then(|| chain(Some(LlamaSampler::logit_bias(model.n_vocab(), &banned))));
 
         let mut out: Vec<u8> = Vec::new();
-        let mut pos = tokens.len() as i32;
+        let mut pos = self.len as i32;
         for _ in 0..max_tokens {
             let tok = match opening.take() {
-                Some(mut first) => first.sample(&ctx, batch.n_tokens() - 1),
-                None => sampler.sample(&ctx, batch.n_tokens() - 1),
+                Some(mut first) => first.sample(ctx, batch.n_tokens() - 1),
+                None => sampler.sample(ctx, batch.n_tokens() - 1),
             };
             if vocab.is_eog(tok) {
                 break;
@@ -166,7 +204,7 @@ impl Llm {
             batch.clear();
             batch.add(tok, pos, &[0], true).map_err(|e| e.to_string())?;
             pos += 1;
-            ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+            ctx.decode(batch).map_err(|e| e.to_string())?;
         }
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
