@@ -26,6 +26,10 @@ Writing Tools, showing a proofread sentence with each fix listed:
 
 ![Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs](docs/screenshots/writing-tools.png)
 
+Rewrite, with up to three options to pick from:
+
+![Writing Tools on the Rewrite tab with three numbered rewrite options and the first one selected](docs/screenshots/rewrite.png)
+
 Settings:
 
 ![Nibrift settings window with the popup switch, options per rewrite and the AI model](docs/screenshots/settings.png)
