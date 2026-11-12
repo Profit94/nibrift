@@ -7,7 +7,7 @@ use crate::llm::{Llm, Prompt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -50,14 +50,16 @@ impl Action {
     }
 }
 
-/// Sampling temperature of each option. The first stays closest to the text.
-/// The later ones are also barred from opening with the same word as the
-/// original or an earlier option (see `Llm::generate`): a small model otherwise
-/// repeats one sentence whatever the temperature or the instruction.
+/// Sampling temperature of each try. The first stays closest to the text.
+/// Options after the first are also barred from opening with the same word as
+/// the original or an earlier try (see `Prompt::generate`): a small model
+/// otherwise repeats one sentence whatever the temperature or the instruction.
 const TEMPS: [f32; 3] = [0.15, 0.4, 0.4];
 
 /// Up to this many lines keep their context between options.
 const KEPT_LINES: usize = 4;
+/// Once an option is on screen, no further try starts after this long.
+const BUDGET: Duration = Duration::from_secs(8);
 /// How many tries per request may be stopped early for copying an earlier text.
 const MAX_CUT: usize = 5;
 
@@ -206,7 +208,12 @@ fn worker(
                 // Tries written to the end, and tries stopped early for copying.
                 // Both are capped so a text the model can't vary doesn't keep it busy.
                 let (mut full, mut cut) = (0, 0);
-                'tries: while ready.len() < want && full <= want && cut < MAX_CUT {
+                let started = Instant::now();
+                'tries: while ready.len() < want
+                    && full <= want
+                    && cut < MAX_CUT
+                    && (ready.is_empty() || started.elapsed() < BUDGET)
+                {
                     let slot = ready.len();
                     let mut done: Vec<String> = Vec::with_capacity(lines.len());
                     let mut copying = false;
@@ -238,7 +245,7 @@ fn worker(
                             avoid.extend(tried.iter().filter_map(|w| w.get(i)).map(String::as_str));
                         }
                         let known: Vec<Vec<String>> = avoid.iter().map(|a| words(a)).filter(|w| w.len() > 1).collect();
-                        let res = prompt.generate(TEMPS[slot], &avoid, |so_far| {
+                        let res = prompt.generate(TEMPS[tried.len().min(TEMPS.len() - 1)], &avoid, |so_far| {
                             if !is_current() {
                                 return false;
                             }
@@ -283,11 +290,11 @@ fn worker(
                     let repeat = said.is_empty()
                         || ready.iter().any(|r| apart(&words(r), &said) < 2)
                         || (slot > 0 && apart(&words(&text), &said) < 2);
-                    // The first option is the plain rewrite and is shown as it comes.
-                    let sound = slot == 0
-                        || (faithful(&text, &out)
-                            && !tried.iter().any(|w| beheaded(&w.join("\n"), &out))
-                            && !beheaded(&text, &out));
+                    // The first option may stay as close to the text as it likes, but
+                    // it has to say the same thing too.
+                    let sound = faithful(&text, &out)
+                        && (slot == 0
+                            || (!tried.iter().any(|w| beheaded(&w.join("\n"), &out)) && !beheaded(&text, &out)));
                     if !repeat && sound {
                         send(Event::Ready { id, slot, text: out.clone() });
                         ready.push(out);
@@ -403,7 +410,13 @@ pub fn faithful(original: &str, rewrite: &str) -> bool {
     }
 
     // A statement must not come back as a question, or the other way round.
-    if original.contains('?') != rewrite.contains('?') {
+    // A polite request is the exception: "I would appreciate it if you could"
+    // and "Can you ...?" ask for the same thing.
+    let asks = |t: &str| {
+        let t = t.to_lowercase();
+        t.contains('?') || ["please", "could you", "you could", "would you", "can you", "kindly", "appreciate"].iter().any(|p| t.contains(p))
+    };
+    if original.contains('?') != rewrite.contains('?') && !(asks(original) && asks(rewrite)) {
         return false;
     }
     // Nor lose its capital letter.
@@ -458,6 +471,12 @@ mod tests {
         let long = "The new feature is not working well on mobile and customers are complaining about it.";
         assert!(faithful(long, "Customers are complaining about the new feature not working well on mobile."));
         assert!(!faithful(long, "The new feature is not working well."));
+    }
+
+    #[test]
+    fn a_request_may_become_a_question() {
+        let was = "I would appreciate it if you could review the attached document and provide your feedback.";
+        assert!(faithful(was, "Could you please review the attached document and provide your feedback?"));
     }
 
     #[test]

@@ -112,7 +112,7 @@ button.row {
 }
 button.row:hover { background-color: @nb_row; }
 button.row.divided, .home-row.divided { border-top: 1px solid @nb_row; }
-button.row.opt { padding: 11px 12px; }
+button.row.opt { padding: 11px 12px; min-height: 0; }
 button.row.opt.selected { background-color: @nb_row; }
 .old, .arrow { color: @nb_muted; }
 .new { font-weight: 500; }

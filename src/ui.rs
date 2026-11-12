@@ -172,6 +172,52 @@ impl Ui {
         header.set_start_widget(Some(&NibMark::new(16).area));
         header.set_center_widget(Some(&title));
         header.set_end_widget(Some(&close_btn));
+        // Drag the header to move the panel.
+        if layer {
+            header.set_cursor_from_name(Some("grab"));
+            let drag = gtk::GestureDrag::new();
+            // Pointer position and panel margins (left, top or bottom) when the drag began.
+            let origin: Rc<Cell<Option<((i32, i32), (i32, i32))>>> = Rc::new(Cell::new(None));
+            let vertical = |win: &gtk::ApplicationWindow| {
+                if win.is_anchor(Edge::Bottom) { Edge::Bottom } else { Edge::Top }
+            };
+            let (moved, from) = (win.clone(), origin.clone());
+            drag.connect_drag_begin(move |_, _, _| {
+                let at = (moved.margin(Edge::Left), moved.margin(vertical(&moved)));
+                from.set(desktop::pointer_pos().map(|p| (p, at)));
+            });
+            let (moved, from) = (win.clone(), origin);
+            drag.connect_drag_update(move |_, dx, dy| {
+                let win = &moved;
+                let edge = vertical(win);
+                let down = if edge == Edge::Bottom { -1 } else { 1 };
+                let (left, v) = match (from.get(), desktop::pointer_pos()) {
+                    // The compositor reports where the pointer really is, so the
+                    // panel is put exactly as far from its start as the pointer is.
+                    (Some(((px, py), (left, v))), Some((x, y))) => (left + x - px, v + down * (y - py)),
+                    // Otherwise only the offset inside the panel is known. The panel
+                    // follows the pointer, so that offset is how far it still lags.
+                    _ => {
+                        let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+                        (win.margin(Edge::Left) + dx, win.margin(edge) + down * dy)
+                    }
+                };
+                // Keep it on the screen it is on.
+                let (mw, mh) = win
+                    .surface()
+                    .and_then(|s| Some(gdk::Display::default()?.monitor_at_surface(&s)?.geometry()))
+                    .map_or((i32::MAX, i32::MAX), |g| (g.width(), g.height()));
+                let left = left.clamp(0, (mw - win.width()).max(0));
+                let v = v.clamp(0, (mh - win.height()).max(0));
+                if left != win.margin(Edge::Left) {
+                    win.set_margin(Edge::Left, left);
+                }
+                if v != win.margin(edge) {
+                    win.set_margin(edge, v);
+                }
+            });
+            header.add_controller(drag);
+        }
 
         // A full-width segmented control with four equal tabs.
         let chip_row = hbox(2);
@@ -210,11 +256,15 @@ impl Ui {
         let opts: Vec<OptRow> = (0..MAX_OPTIONS)
             .map(|i| {
                 let badge = Badge::new(&(i + 1).to_string(), &["badge"], gtk::Align::Start);
+                // Lines the number up with the first line of the text beside it.
+                badge.area.set_margin_top(3);
                 let text = gtk::Label::builder()
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .xalign(0.0)
                     .hexpand(true)
+                    // Top-aligned like the number, so one line and several line up alike.
+                    .valign(gtk::Align::Start)
                     .css_classes(["result"])
                     .build();
                 let row = hbox(10);
@@ -561,6 +611,7 @@ impl Ui {
         self.set_actions_sensitive(false);
         for (slot, o) in self.opts.iter().enumerate() {
             o.btn.set_visible(false);
+            o.btn.set_sensitive(true);
             set_class(&o.btn, "selected", slot == 0);
         }
         if action == Action::Proofread {
@@ -794,8 +845,16 @@ impl Ui {
             }
             Event::Partial { id, slot, text } if id == ai_req => {
                 if let Some(o) = self.opts.get(slot).filter(|_| !text.trim().is_empty()) {
-                    o.text.set_text(&text);
-                    o.text.remove_css_class("placeholder");
+                    if slot == 0 {
+                        o.text.set_text(&text);
+                        o.text.remove_css_class("placeholder");
+                    } else if !o.btn.is_visible() {
+                        // Later options are often rewritten several times before one
+                        // is kept, so the row waits quietly instead of flickering.
+                        o.text.set_text("Writing…");
+                        o.text.add_css_class("placeholder");
+                        o.btn.set_sensitive(false);
+                    }
                     o.btn.set_visible(true);
                     self.status.set_text(&writing(slot, self.st.borrow().options.len()));
                 }
@@ -804,6 +863,7 @@ impl Ui {
                 let Some(o) = self.opts.get(slot) else { return };
                 o.text.set_text(&text);
                 o.text.remove_css_class("placeholder");
+                o.btn.set_sensitive(true);
                 o.btn.set_visible(true);
                 let selected = {
                     let mut st = self.st.borrow_mut();
@@ -819,8 +879,11 @@ impl Ui {
                 self.select(selected);
             }
             Event::Dropped { id, slot } if id == ai_req => {
-                if let Some(o) = self.opts.get(slot) {
-                    o.btn.set_visible(false);
+                // The row stays put while another try is made; `Done` removes it
+                // if nothing came of it.
+                if let Some(o) = self.opts.get(slot).filter(|_| slot == 0) {
+                    o.text.set_text("Thinking…");
+                    o.text.add_css_class("placeholder");
                 }
             }
             Event::Done { id } if id == ai_req => {
@@ -832,6 +895,12 @@ impl Ui {
                     let same = picked.as_ref().is_some_and(|p| p.trim() == st.text.trim());
                     (first, picked.is_some(), same)
                 };
+                {
+                    let st = self.st.borrow();
+                    for (o, text) in self.opts.iter().zip(&st.options) {
+                        o.btn.set_visible(text.is_some());
+                    }
+                }
                 self.status.set_text(if unchanged { "Looks good ✓" } else { "" });
                 self.retry_btn.set_sensitive(true);
                 match first_ready {

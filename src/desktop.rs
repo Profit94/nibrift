@@ -57,6 +57,12 @@ pub struct Anchor {
     pub y: i32,
 }
 
+/// Where the pointer is in the compositor's global layout, if it will say.
+pub fn pointer_pos() -> Option<(i32, i32)> {
+    let pos: Pos = serde_json::from_str(&hypr_request("j/cursorpos")?).ok()?;
+    Some((pos.x.round() as i32, pos.y.round() as i32))
+}
+
 pub fn pointer_anchor() -> Option<Anchor> {
     let pos: Pos = serde_json::from_str(&hypr_request("j/cursorpos")?).ok()?;
     let mons: Vec<Monitor> = serde_json::from_str(&hypr_request("j/monitors")?).ok()?;
