@@ -63,6 +63,11 @@ const BUDGET: Duration = Duration::from_secs(8);
 /// How many tries per request may be stopped early for copying an earlier text.
 const MAX_CUT: usize = 5;
 
+/// Texts longer than this many words get a single rewrite.
+const LONG_WORDS: usize = 25;
+/// A line at least this long that doesn't end a sentence was wrapped.
+const WRAP_MIN: usize = 40;
+
 pub enum Job {
     Check { id: u64, text: String },
     /// `options`: how many different rewrites to produce (1 to 3).
@@ -190,7 +195,8 @@ fn worker(
                 // The small model merges lines into one paragraph, so rewrite each
                 // line on its own and keep the original line breaks. Blank lines
                 // and whitespace-only lines pass through unchanged.
-                let lines: Vec<&str> = text.split('\n').collect();
+                // A paragraph wrapped over several lines is put back together first.
+                let lines = units(&text);
                 let mut ready: Vec<String> = Vec::new();
                 let mut failed = None;
                 // The model reads each line once; every option is then written from
@@ -202,7 +208,15 @@ fn worker(
                     failed = Some(e);
                 }
                 let llm = &*llm;
-                let want = if failed.is_some() { 0 } else { options.clamp(1, TEMPS.len()) };
+                // A paragraph gets one rewrite: more would take long and differ little.
+                let long = words(&text).len() > LONG_WORDS || lines.iter().filter(|l| !l.trim().is_empty()).count() > 1;
+                let want = match failed {
+                    Some(_) => 0,
+                    None if long => 1,
+                    None => options.clamp(1, TEMPS.len()),
+                };
+                // A complete try that was turned down, shown if nothing better comes.
+                let mut spare: Option<String> = None;
                 // Every try so far, kept or not: a later one must open differently.
                 let mut tried: Vec<Vec<String>> = Vec::new();
                 // Tries written to the end, and tries stopped early for copying.
@@ -245,13 +259,16 @@ fn worker(
                             avoid.extend(tried.iter().filter_map(|w| w.get(i)).map(String::as_str));
                         }
                         let known: Vec<Vec<String>> = avoid.iter().map(|a| words(a)).filter(|w| w.len() > 1).collect();
+                        // Far longer than the text, or code: the model is answering it, not rewriting it.
+                        let limit = words(line).len() * 2 + 12;
                         let res = prompt.generate(TEMPS[tried.len().min(TEMPS.len() - 1)], &avoid, |so_far| {
                             if !is_current() {
                                 return false;
                             }
                             let cur = clean(so_far, line);
                             // Not worth finishing: it would only be dropped at the end.
-                            if tracks(&words(&cur), &known) {
+                            let said = words(&cur);
+                            if said.len() > limit || (cur.contains("```") && !line.contains("```")) || tracks(&said, &known) {
                                 copying = true;
                                 return false;
                             }
@@ -299,11 +316,19 @@ fn worker(
                         send(Event::Ready { id, slot, text: out.clone() });
                         ready.push(out);
                     } else {
+                        let was = words(&text).len();
+                        if spare.is_none() && slot == 0 && said.len() * 2 >= was && said.len() <= was * 2 + 4 {
+                            spare = Some(out);
+                        }
                         send(Event::Dropped { id, slot });
                     }
                     tried.push(done);
                 }
                 drop(prompts);
+                // Better a rewrite that strays a little than none at all.
+                if let (true, None, true, Some(out)) = (ready.is_empty(), &failed, is_current(), spare) {
+                    send(Event::Ready { id, slot: 0, text: out });
+                }
                 match failed {
                     None if is_current() => send(Event::Done { id }),
                     None => {}
@@ -338,6 +363,29 @@ pub fn clean(raw: &str, original: &str) -> String {
     let lead = &original[..original.len() - original.trim_start().len()];
     let trail = &original[original.trim_end().len()..];
     format!("{lead}{}{trail}", s.trim())
+}
+
+/// The pieces of `text` that are rewritten one at a time: its lines, except
+/// that a line cut off mid-sentence at a wrap is joined with the next one.
+/// List items and short lines (a greeting, a signature) stay on their own.
+fn units(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.split('\n') {
+        let t = line.trim();
+        let item = t.starts_with(['-', '*', '•', '#', '>', '|'])
+            || t.split_once(['.', ')']).is_some_and(|(n, _)| !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit()));
+        match out.last_mut() {
+            Some(last) if open && !t.is_empty() && !item => {
+                last.truncate(last.trim_end().len());
+                last.push(' ');
+                last.push_str(line.trim_start());
+            }
+            _ => out.push(line.to_string()),
+        }
+        open = t.chars().count() >= WRAP_MIN && !t.ends_with(['.', '!', '?', ':', ';']);
+    }
+    out
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -486,6 +534,13 @@ mod tests {
         assert!(beheaded(was, "New feature not working well on mobile."));
         assert!(!beheaded("I think we should have shipped it.", "We should have shipped it."));
         assert!(!beheaded(was, "On mobile, the new feature is not working well."));
+    }
+
+    #[test]
+    fn joins_wrapped_lines_only() {
+        let wrapped = "can you check the nibrift application again, there is some issue\nI am facing while generating a paragraph.\n\n- first item that is long enough to look like a wrapped line\n- second";
+        assert_eq!(units(wrapped).len(), 4);
+        assert_eq!(units("Hi Priya\nThanks for the report").len(), 2);
     }
 
     #[test]

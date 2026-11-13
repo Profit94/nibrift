@@ -172,6 +172,8 @@ impl Ui {
         header.set_start_widget(Some(&NibMark::new(16).area));
         header.set_center_widget(Some(&title));
         header.set_end_widget(Some(&close_btn));
+        // The header's grab cursor is for dragging; the button is just clicked.
+        close_btn.set_cursor_from_name(Some("default"));
         // Drag the header to move the panel.
         if layer {
             header.set_cursor_from_name(Some("grab"));
