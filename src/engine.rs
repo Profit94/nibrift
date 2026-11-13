@@ -208,13 +208,7 @@ fn worker(
                     failed = Some(e);
                 }
                 let llm = &*llm;
-                // A paragraph gets one rewrite: more would take long and differ little.
-                let long = words(&text).len() > LONG_WORDS || lines.iter().filter(|l| !l.trim().is_empty()).count() > 1;
-                let want = match failed {
-                    Some(_) => 0,
-                    None if long => 1,
-                    None => options.clamp(1, TEMPS.len()),
-                };
+                let want = if failed.is_some() { 0 } else { option_count(&text, options) };
                 // A complete try that was turned down, shown if nothing better comes.
                 let mut spare: Option<String> = None;
                 // Every try so far, kept or not: a later one must open differently.
@@ -363,6 +357,13 @@ pub fn clean(raw: &str, original: &str) -> String {
     let lead = &original[..original.len() - original.trim_start().len()];
     let trail = &original[original.trim_end().len()..];
     format!("{lead}{}{trail}", s.trim())
+}
+
+/// How many rewrites `text` gets when `options` were asked for. A paragraph
+/// gets one: more would take long and differ little.
+pub fn option_count(text: &str, options: usize) -> usize {
+    let long = words(text).len() > LONG_WORDS || units(text).iter().filter(|l| !l.trim().is_empty()).count() > 1;
+    if long { 1 } else { options.clamp(1, TEMPS.len()) }
 }
 
 /// The pieces of `text` that are rewritten one at a time: its lines, except

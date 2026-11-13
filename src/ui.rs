@@ -594,9 +594,10 @@ impl Ui {
 
     fn run(self: &Rc<Self>, action: Action) {
         let id = self.engine.next_id();
-        let n = self.n_options.get();
-        let text = {
+        let (n, text) = {
             let mut st = self.st.borrow_mut();
+            // Proofread has no options; a long text gets one whatever the setting.
+            let n = crate::engine::option_count(&st.text, self.n_options.get());
             st.action = Some(action);
             st.ai_req = id;
             st.fixes.clear();
@@ -604,7 +605,7 @@ impl Ui {
             st.options = vec![None; n];
             st.selected = 0;
             st.busy = true;
-            st.text.clone()
+            (n, st.text.clone())
         };
         for (a, b) in &self.chips {
             set_class(b, "active", *a == action);
@@ -1204,7 +1205,18 @@ impl Ui {
         }
         win.set_anchor(Edge::Left, true);
         win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - PANEL_W).max(0)));
-        if a.y + GAP + PANEL_H > mh {
+        let above = a.y + GAP + PANEL_H > mh;
+        // The fix list opens away from the pointer, so the bar stays where it
+        // is: growing the other way would slide the list under the pointer and
+        // a click meant for Fix would apply a single fix instead.
+        if let Some(root) = self.fix_card.parent().and_downcast::<gtk::Box>() {
+            if above {
+                root.reorder_child_after(&self.fix_card, gtk::Widget::NONE);
+            } else if root.last_child().as_ref() != Some(self.fix_card.upcast_ref()) {
+                root.reorder_child_after(&self.fix_card, root.last_child().as_ref());
+            }
+        }
+        if above {
             win.set_anchor(Edge::Bottom, true);
             win.set_margin(Edge::Bottom, (mh - a.y + GAP).max(0));
         } else {
