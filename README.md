@@ -13,7 +13,9 @@
   Rust · GTK 4 · Wayland · Harper for grammar · llama.cpp for rewrites · no cloud, no account
 </p>
 
-<!-- demo -->
+<p align="center">
+  <img src="docs/demo.gif" width="100%" alt="Demo: a paragraph is selected, Writing Tools opens from the popup, Rewrite produces a new version and Replace puts it in the document">
+</p>
 
 ## What it does
 
