@@ -1,38 +1,55 @@
-# Nibrift
+<p align="center">
+  <img src="dist/icons/128.png" width="112" alt="Nibrift icon: a white pen nib on a rose gradient">
+</p>
 
-Private, on-device writing tools for the Linux desktop, written in Rust.
+<h1 align="center">Nibrift</h1>
 
-Select text in any app and a small popup appears next to the pointer:
+<p align="center">
+  Private, on-device writing tools for the Linux desktop.<br>
+  Select text in any app, then fix it or rewrite it without leaving the window.
+</p>
 
-- **Copy**: copies the selection.
-- **Fix *n***: shown only when there are problems. Applies spelling and grammar fixes instantly using
-  [Harper](https://github.com/Automattic/harper) (pure Rust, no model). Point at it to see each fix
-  ("shiped → shipped") and click one to apply only that.
-- **The nib**: opens Writing Tools. *Proofread* is instant (Harper) and lists every change with a tick,
-  so you can keep your own wording for any of them. *Rewrite*, *Casual* and *Professional* stream up to
-  three different options from a local LLM (llama.cpp, embedded); click the one you want. **Replace**
-  pastes the result over your selection and then restores your clipboard.
+<p align="center">
+  Rust · GTK 4 · Wayland · Harper for grammar · llama.cpp for rewrites · no cloud, no account
+</p>
 
-Nothing leaves your machine. There's no telemetry, no account, and no network access except the
+<!-- demo -->
+
+## What it does
+
+Select text in any app and a small popup appears next to the pointer.
+
+| | |
+|---|---|
+| **Copy** | Copies the selection. |
+| **Fix *n*** | Shown only when there are problems. Applies spelling and grammar fixes instantly with [Harper](https://github.com/Automattic/harper) (pure Rust, no model). Point at it to see each fix ("shiped → shipped") and click one to apply only that. |
+| **The nib** | Opens Writing Tools, with four actions: Proofread, Rewrite, Casual and Professional. |
+| **Replace** | Pastes the result over your selection, then restores your clipboard. |
+
+Inside Writing Tools:
+
+- **Proofread** is instant (Harper) and lists every change with a tick, so you can keep your own
+  wording for any of them.
+- **Rewrite**, **Casual** and **Professional** run on a local LLM (llama.cpp, embedded). A short
+  sentence gets up to three different options to pick from. A paragraph, or anything over 25 words,
+  gets one rewrite, so it arrives quickly.
+- A paragraph that was wrapped over several lines is put back together before it is rewritten.
+  List items and short lines stay on their own lines.
+- A rewrite that drops a name or a number, or that answers your text instead of rewriting it, is
+  thrown away and tried again.
+
+## Privacy
+
+Nothing leaves your machine. There is no telemetry, no account, and no network access except the
 one-time model download.
 
 ## Screenshots
 
-The popup that appears when you select text:
-
-![Nibrift popup: a pill-shaped bar with Copy, Fix with a count of 3, and the nib button](docs/screenshots/popup.png)
-
-Writing Tools, showing a proofread sentence with each fix listed:
-
-![Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs](docs/screenshots/writing-tools.png)
-
-Rewrite, with up to three options to pick from:
-
-![Writing Tools on the Rewrite tab with three numbered rewrite options and the first one selected](docs/screenshots/rewrite.png)
-
-Settings:
-
-![Nibrift settings window with the popup switch, options per rewrite and the AI model](docs/screenshots/settings.png)
+| Popup | Proofread |
+|---|---|
+| ![Nibrift popup: a pill-shaped bar with Copy, Fix with a count of 3, and the nib button](docs/screenshots/popup.png) | ![Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs](docs/screenshots/writing-tools.png) |
+| **Rewrite** | **Settings** |
+| ![Writing Tools on the Rewrite tab with three numbered rewrite options and the first one selected](docs/screenshots/rewrite.png) | ![Nibrift settings window with the popup switch, options per rewrite and the AI model](docs/screenshots/settings.png) |
 
 ## Footprint
 
@@ -87,7 +104,7 @@ bindd = SUPER ALT, W, Writing tools, exec, nibrift write
 ```
 
 Configuration: see `dist/config.example.toml` and copy it to `~/.config/nibrift/config.toml`.
-`options = 1` (or the setting in the app window) gives one rewrite instead of three, which is three times faster.
+`options` (1 to 3, also in the app window) sets how many rewrites a short sentence gets; fewer is faster.
 Set `trigger = "hotkey"` if you'd rather the popup never appear on its own.
 
 ## Desktop support
