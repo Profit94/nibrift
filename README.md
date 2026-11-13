@@ -21,12 +21,12 @@
 
 Select text in any app and a small popup appears next to the pointer.
 
-| | |
-|---|---|
-| **Copy** | Copies the selection. |
-| **Fix *n*** | Shown only when there are problems. Applies spelling and grammar fixes instantly with [Harper](https://github.com/Automattic/harper) (pure Rust, no model). Point at it to see each fix ("shiped → shipped") and click one to apply only that. |
-| **The nib** | Opens Writing Tools, with four actions: Proofread, Rewrite, Casual and Professional. |
-| **Replace** | Pastes the result over your selection, then restores your clipboard. |
+<table>
+  <tr><td><b>Copy</b></td><td>Copies the selection.</td></tr>
+  <tr><td><b>Fix <em>n</em></b></td><td>Shown only when there are problems. Applies spelling and grammar fixes instantly with <a href="https://github.com/Automattic/harper">Harper</a> (pure Rust, no model). Point at it to see each fix ("shiped → shipped") and click one to apply only that.</td></tr>
+  <tr><td><b>The&nbsp;nib</b></td><td>Opens Writing Tools, with four actions: Proofread, Rewrite, Casual and Professional.</td></tr>
+  <tr><td><b>Replace</b></td><td>Pastes the result over your selection, then restores your clipboard.</td></tr>
+</table>
 
 Inside Writing Tools:
 
@@ -47,21 +47,22 @@ one-time model download.
 
 ## Screenshots
 
-| Popup | Proofread |
-|---|---|
-| ![Nibrift popup: a pill-shaped bar with Copy, Fix with a count of 3, and the nib button](docs/screenshots/popup.png) | ![Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs](docs/screenshots/writing-tools.png) |
-| **Rewrite** | **Settings** |
-| ![Writing Tools on the Rewrite tab with three numbered rewrite options and the first one selected](docs/screenshots/rewrite.png) | ![Nibrift settings window with the popup switch, options per rewrite and the AI model](docs/screenshots/settings.png) |
+<table>
+  <tr><th>Popup</th><th>Proofread</th></tr>
+  <tr><td align="center"><img src="docs/screenshots/popup.png" alt="Nibrift popup: a pill-shaped bar with Copy, Fix with a count of 3, and the nib button"></td><td align="center"><img src="docs/screenshots/writing-tools.png" alt="Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs"></td></tr>
+  <tr><th>Rewrite</th><th>Settings</th></tr>
+  <tr><td align="center"><img src="docs/screenshots/rewrite.png" alt="Writing Tools on the Rewrite tab with three numbered rewrite options and the first one selected"></td><td align="center"><img src="docs/screenshots/settings.png" alt="Nibrift settings window with the popup switch, options per rewrite and the AI model"></td></tr>
+</table>
 
 ## Footprint
 
-| | |
-|---|---|
-| Binary | one executable, llama.cpp statically linked |
-| Model | Qwen3-0.6B Q4_K_M, 397 MB (configurable; any GGUF chat model works) |
-| Idle | no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded |
-| RAM | model (about 450 MB more) loads when Writing Tools opens and **unloads after 2 idle minutes** |
-| CPU | inference uses about one thread per physical core (2 to 4), no OpenMP spin-waiting |
+<table>
+  <tr><td><b>Binary</b></td><td>one executable, llama.cpp statically linked</td></tr>
+  <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB (configurable; any GGUF chat model works)</td></tr>
+  <tr><td><b>Idle</b></td><td>no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded</td></tr>
+  <tr><td><b>RAM</b></td><td>model (about 450 MB more) loads when Writing Tools opens and <b>unloads after 2 idle minutes</b></td></tr>
+  <tr><td><b>CPU</b></td><td>inference uses about one thread per physical core (2 to 4), no OpenMP spin-waiting</td></tr>
+</table>
 
 ## Install
 
