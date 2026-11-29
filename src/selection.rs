@@ -11,8 +11,9 @@ pub fn watch(tx: async_channel::Sender<String>) {
     std::thread::Builder::new()
         .name("nibrift-selection".into())
         .spawn(move || {
+            let mut initial = crate::desktop::read_primary_text();
             let child = Command::new("wl-paste")
-                .args(["--primary", "--type", "text", "--watch", "sh", "-c", "cat; printf '\\0'"])
+                .args(["--primary", "--no-newline", "--type", "text", "--watch", "sh", "-c", "cat; printf '\\0'"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
                 .spawn();
@@ -24,7 +25,6 @@ pub fn watch(tx: async_channel::Sender<String>) {
                 }
             };
             let mut reader = BufReader::new(child.stdout.take().unwrap());
-            let mut first = true;
             let mut buf = Vec::new();
             loop {
                 buf.clear();
@@ -35,11 +35,11 @@ pub fn watch(tx: async_channel::Sender<String>) {
                 if buf.last() == Some(&0) {
                     buf.pop();
                 }
-                // wl-paste reports the existing selection at startup; skip it.
-                if std::mem::take(&mut first) {
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                // With no primary owner, the first offer can be a real drag.
+                if initial.take().as_ref() == Some(&text) {
                     continue;
                 }
-                let text = String::from_utf8_lossy(&buf).into_owned();
                 if tx.send_blocking(text).is_err() {
                     break;
                 }

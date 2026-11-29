@@ -23,7 +23,6 @@ window.nibrift.solid-csd {
   background-color: @nb_bg;
   border: 1px solid @nb_border;
   color: @nb_fg;
-  font-size: 12px;
 }
 .card.bar { border-radius: 999px; padding: 4px; }
 .card.fix-card { padding: 6px; }
@@ -63,7 +62,7 @@ button.q:disabled { color: @nb_disabled; }
   min-width: 18px;
   min-height: 18px;
   border-radius: 9px;
-  font-size: 11px;
+  font-size: 0.9em;
   font-weight: 600;
   background-color: @nb_badge;
   color: @nb_fg;
@@ -75,7 +74,7 @@ button.q:disabled { color: @nb_disabled; }
 .tabs { padding: 0 12px; }
 .content { padding: 12px; }
 .foot { padding: 0 12px 12px 16px; }
-.title { font-weight: 600; font-size: 13px; }
+.title { font-weight: 600; }
 .seg { padding: 3px; border-radius: 999px; background-color: @nb_surface; }
 .seg.small { background-color: @nb_bg; }
 
@@ -88,7 +87,7 @@ button.chip {
   background: transparent;
   box-shadow: none;
   color: @nb_fg;
-  font-size: 11px;
+  font-size: 0.95em;
   font-weight: 500;
   transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -128,11 +127,10 @@ button.row.opt.selected { background-color: @nb_row; }
 .off .tick { border-color: @nb_muted; background-color: transparent; color: transparent; }
 
 .result-box { min-height: 40px; padding: 12px; border-radius: 12px; background-color: @nb_surface; }
-.result { font-size: 13px; line-height: 1.45; color: @nb_fg; }
+.result { line-height: 1.45; color: @nb_fg; }
 .result.placeholder { color: @nb_muted; }
 .result.error { color: @nb_error; }
-.status { font-size: 12px; color: @nb_muted; }
-.card .status { font-size: 11px; }
+.status { font-size: 0.95em; color: @nb_muted; }
 
 /* ---- app window ---- */
 
@@ -140,7 +138,6 @@ window.nibrift-app,
 window.nibrift-app.csd {
   background-color: @nb_bg;
   color: @nb_fg;
-  font-size: 13px;
   box-shadow: none;
   border-radius: 0;
   outline: none;
@@ -158,9 +155,17 @@ window.nibrift-app headerbar {
 .home { padding: 4px 12px 12px; }
 .home-title { font-weight: 600; }
 .home-foot { padding-left: 4px; }
-.group-label { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.group-label { padding: 0 4px; font-weight: 600; }
 .home-row { min-height: 46px; padding: 0 12px; }
 .home-row .seg { margin-right: -4px; }
+.model-choice > button {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.model-choice > button:hover { background: @nb_hover; }
 /* Pill switch; GTK's on/off glyphs are hidden. */
 switch {
   min-width: 40px;
@@ -177,7 +182,7 @@ switch {
 switch:hover { background-color: @nb_pressed; }
 switch:checked { background-color: @nb_primary; }
 switch:checked:hover { background-color: @nb_primary_hover; }
-switch image { color: transparent; min-width: 0; min-height: 0; -gtk-icon-size: 0; }
+switch image { opacity: 0; min-width: 0; min-height: 0; }
 switch > slider {
   min-width: 18px;
   min-height: 18px;

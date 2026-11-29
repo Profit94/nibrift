@@ -70,7 +70,8 @@ const WRAP_MIN: usize = 40;
 
 pub enum Job {
     Check { id: u64, text: String },
-    /// `options`: how many different rewrites to produce (1 to 3).
+    SetModel(std::path::PathBuf),
+    /// `options`: how many different rewrites to produce (1 or 2).
     Ai { id: u64, action: Action, text: String, options: usize },
     /// Load the model ahead of time so the first rewrite starts sooner.
     Warm,
@@ -156,6 +157,11 @@ fn worker(
         };
 
         match job {
+            Job::SetModel(path) => {
+                if let Some(model) = llm.as_mut() {
+                    model.set_path(path);
+                }
+            }
             Job::Warm => {
                 if let Some(l) = llm.as_mut() {
                     l.warm();
@@ -363,7 +369,7 @@ pub fn clean(raw: &str, original: &str) -> String {
 /// gets one: more would take long and differ little.
 pub fn option_count(text: &str, options: usize) -> usize {
     let long = words(text).len() > LONG_WORDS || units(text).iter().filter(|l| !l.trim().is_empty()).count() > 1;
-    if long { 1 } else { options.clamp(1, TEMPS.len()) }
+    if long { 1 } else { options.clamp(1, crate::config::MAX_OPTIONS) }
 }
 
 /// The pieces of `text` that are rewritten one at a time: its lines, except
@@ -492,6 +498,12 @@ mod tests {
     use super::*;
 
     const ASK: &str = "Hey Priya, can you send me the Q3 report by Friday at 5 pm? I need it for the meeting with the 12 investors.";
+
+    #[test]
+    fn limits_legacy_option_counts() {
+        assert_eq!(option_count("Short sentence.", 3), 2);
+        assert_eq!(option_count("Two\nlines", 3), 1);
+    }
 
     #[test]
     fn keeps_real_rephrasings() {

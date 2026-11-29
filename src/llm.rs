@@ -50,6 +50,11 @@ impl Llm {
         self.model = None;
     }
 
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.unload();
+        self.path = path;
+    }
+
     fn model(&mut self) -> Result<&LlamaModel, String> {
         if self.model.is_none() {
             if !self.model_exists() {
