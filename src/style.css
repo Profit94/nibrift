@@ -5,6 +5,12 @@
    renderer draws without a GPU. The window repaints only on change.
    The @nb_* colors come from the palette in ui.rs. */
 
+/* GTK sizes are logical pixels; output scaling applies to type and artwork together. */
+window.nibrift, window.nibrift-app, popover.model-menu {
+  font-family: "Noto Sans", "DejaVu Sans", sans-serif;
+  font-size: 13px;
+}
+
 window.nibrift,
 window.nibrift.background,
 window.nibrift.csd,
@@ -23,6 +29,7 @@ window.nibrift.solid-csd {
   background-color: @nb_bg;
   border: 1px solid @nb_border;
   color: @nb_fg;
+  font-size: 12px;
 }
 .card.bar { border-radius: 999px; padding: 4px; }
 .card.fix-card { padding: 6px; }
@@ -44,7 +51,7 @@ button.q {
 button.q:hover  { background-color: @nb_hover; }
 button.q:active { background-color: @nb_pressed; transform: scale(0.94); }
 button.q.icon   { padding: 0; }
-button.q.icon:active { transform: scale(0.82) rotate(-8deg); }
+button.q.icon:active { transform: scale(0.94); }
 button.q.round  { min-height: 24px; min-width: 24px; }
 button.q.soft   { background-color: @nb_surface; }
 button.q.soft:hover { background-color: @nb_pressed; }
@@ -62,7 +69,7 @@ button.q:disabled { color: @nb_disabled; }
   min-width: 18px;
   min-height: 18px;
   border-radius: 9px;
-  font-size: 0.9em;
+  font-size: 11px;
   font-weight: 600;
   background-color: @nb_badge;
   color: @nb_fg;
@@ -74,7 +81,7 @@ button.q:disabled { color: @nb_disabled; }
 .tabs { padding: 0 12px; }
 .content { padding: 12px; }
 .foot { padding: 0 12px 12px 16px; }
-.title { font-weight: 600; }
+.title { font-weight: 600; font-size: 13px; }
 .seg { padding: 3px; border-radius: 999px; background-color: @nb_surface; }
 .seg.small { background-color: @nb_bg; }
 
@@ -87,7 +94,7 @@ button.chip {
   background: transparent;
   box-shadow: none;
   color: @nb_fg;
-  font-size: 0.95em;
+  font-size: 11px;
   font-weight: 500;
   transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -127,10 +134,11 @@ button.row.opt.selected { background-color: @nb_row; }
 .off .tick { border-color: @nb_muted; background-color: transparent; color: transparent; }
 
 .result-box { min-height: 40px; padding: 12px; border-radius: 12px; background-color: @nb_surface; }
-.result { line-height: 1.45; color: @nb_fg; }
+.result { font-size: 13px; line-height: 1.45; color: @nb_fg; }
 .result.placeholder { color: @nb_muted; }
 .result.error { color: @nb_error; }
-.status { font-size: 0.95em; color: @nb_muted; }
+.status { font-size: 12px; color: @nb_muted; }
+.card .status { font-size: 11px; }
 
 /* ---- app window ---- */
 
@@ -155,7 +163,7 @@ window.nibrift-app headerbar {
 .home { padding: 4px 12px 12px; }
 .home-title { font-weight: 600; }
 .home-foot { padding-left: 4px; }
-.group-label { padding: 0 4px; font-weight: 600; }
+.group-label { padding: 0 4px; font-size: 12px; font-weight: 600; }
 .home-row { min-height: 46px; padding: 0 12px; }
 .home-row .seg { margin-right: -4px; }
 .model-choice > button {
@@ -166,6 +174,28 @@ window.nibrift-app headerbar {
   padding: 2px 8px;
 }
 .model-choice > button:hover { background: @nb_hover; }
+.model-menu contents {
+  background: @nb_surface;
+  color: @nb_fg;
+  border: 1px solid @nb_border;
+  border-radius: 12px;
+  padding: 4px;
+}
+.model-menu button {
+  min-height: 26px;
+  padding: 0 10px;
+  background: transparent;
+  color: @nb_fg;
+  box-shadow: none;
+  border: none;
+  border-radius: 8px;
+}
+.model-menu button:hover { background: @nb_hover; }
+.model-menu button:active { background: @nb_pressed; }
+window.nibrift-app button:focus-visible, .model-menu button:focus-visible {
+  outline: 1px solid @nb_fg;
+  outline-offset: -2px;
+}
 /* Pill switch; GTK's on/off glyphs are hidden. */
 switch {
   min-width: 40px;

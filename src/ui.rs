@@ -163,7 +163,7 @@ impl Ui {
         // ---------- expanded panel
         let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
         let close_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Close, 13))
+            .child(&doodle(Glyph::Close))
             .css_classes(["q", "icon", "soft", "round"])
             .valign(gtk::Align::Center)
             .tooltip_text("Close")
@@ -312,7 +312,7 @@ impl Ui {
             .visible(false)
             .build();
         let retry_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Retry, 14))
+            .child(&doodle(Glyph::Retry))
             .css_classes(["q", "icon", "soft"])
             .tooltip_text("Write new options")
             .build();
@@ -759,7 +759,7 @@ impl Ui {
             .build();
 
         let close = gtk::Button::builder()
-            .child(&doodle(Glyph::Close, 13))
+            .child(&doodle(Glyph::Close))
             .css_classes(["q", "icon", "soft", "round"])
             .valign(gtk::Align::Center)
             .tooltip_text("Close")
@@ -832,7 +832,7 @@ impl Ui {
             let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
             let scroll = gtk::ScrolledWindow::builder().child(&list).max_content_height(240)
                 .propagate_natural_width(true).propagate_natural_height(true).build();
-            let pop = gtk::Popover::builder().child(&scroll).build();
+            let pop = gtk::Popover::builder().child(&scroll).css_classes(["model-menu"]).build();
             for (name, path) in installed {
                 let caption = gtk::Label::builder().label(&name).max_width_chars(28)
                     .ellipsize(gtk::pango::EllipsizeMode::End).build();
@@ -1545,7 +1545,7 @@ fn fix_row(fix: &Fix, tick: bool) -> gtk::Button {
     let row = hbox(8);
     if tick {
         let mark = gtk::Box::builder().css_classes(["tick"]).valign(gtk::Align::Center).build();
-        mark.append(&doodle(Glyph::Check, 12));
+        mark.append(&doodle(Glyph::Check));
         row.append(&mark);
     }
     row.append(&old);
@@ -1580,7 +1580,7 @@ fn hbox(spacing: i32) -> gtk::Box {
 
 fn button_with_icon(glyph: Glyph, label: &str) -> (gtk::Button, gtk::Label) {
     let row = hbox(6);
-    row.append(&doodle(glyph, 15));
+    row.append(&doodle(glyph));
     let l = gtk::Label::new(Some(label));
     row.append(&l);
     (gtk::Button::builder().child(&row).css_classes(["q"]).build(), l)
@@ -1723,7 +1723,11 @@ fn drawing(size: i32) -> gtk::DrawingArea {
 }
 
 /// A small button icon in the theme's text color.
-fn doodle(glyph: Glyph, size: i32) -> gtk::DrawingArea {
+fn doodle(glyph: Glyph) -> gtk::DrawingArea {
+    let size = match glyph {
+        Glyph::Check => 12, // Inside the smaller proofread checkbox.
+        _ => 16, // Same logical canvas as the nib in the bar and headers.
+    };
     let da = drawing(size);
     da.set_draw_func(move |da, cr, w, h| {
         let c = da.color();
