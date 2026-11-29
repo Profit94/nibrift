@@ -4,7 +4,6 @@ mod download;
 mod engine;
 mod grammar;
 mod llm;
-mod models;
 mod selection;
 mod ui;
 
@@ -148,9 +147,8 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
     let text = input_text(&args[1..]);
     let (tx, rx) = async_channel::unbounded();
     let engine = engine::Engine::spawn(&cfg, tx);
-    // NIBRIFT_OPTIONS=2 prints numbered rewrites instead of streaming one.
-    let options = std::env::var("NIBRIFT_OPTIONS").ok().and_then(|v| v.parse().ok())
-        .unwrap_or(1usize).clamp(1, config::MAX_OPTIONS);
+    // NIBRIFT_OPTIONS=3 prints several numbered rewrites instead of streaming one.
+    let options = std::env::var("NIBRIFT_OPTIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize);
     let id = engine.next_id();
     let started = std::time::Instant::now();
     engine.submit(Job::Ai { id, action, text, options });
@@ -179,7 +177,7 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
                 return glib::ExitCode::SUCCESS;
             }
             Event::ModelMissing { .. } => {
-                eprintln!("nibrift: {} is missing. Choose an installed model in Settings.", cfg.model_path().display());
+                eprintln!("nibrift: model not found. Run `nibrift download-model` first.");
                 return glib::ExitCode::FAILURE;
             }
             Event::Error { msg, .. } => {
@@ -194,7 +192,7 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
 
 fn cli_download() -> glib::ExitCode {
     let cfg = Config::load();
-    let path = cfg.download_path();
+    let path = cfg.model_path();
     if path.is_file() {
         println!("Model already installed: {}", path.display());
         return glib::ExitCode::SUCCESS;

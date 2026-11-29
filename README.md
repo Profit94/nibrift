@@ -33,7 +33,7 @@ Inside Writing Tools:
 - **Proofread** is instant (Harper) and lists every change with a tick, so you can keep your own
   wording for any of them.
 - **Rewrite**, **Casual** and **Professional** run on a local LLM (llama.cpp, embedded). A short
-   sentence gets up to two different options to pick from. A paragraph, or anything over 25 words,
+  sentence gets up to three different options to pick from. A paragraph, or anything over 25 words,
   gets one rewrite, so it arrives quickly.
 - A paragraph that was wrapped over several lines is put back together before it is rewritten.
   List items and short lines stay on their own lines.
@@ -58,7 +58,7 @@ one-time model download.
 
 <table>
   <tr><td><b>Binary</b></td><td>one executable, llama.cpp statically linked</td></tr>
-  <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB by default; select another compatible local GGUF chat model in Settings.</td></tr>
+  <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB (configurable; any GGUF chat model works)</td></tr>
   <tr><td><b>Idle</b></td><td>no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded</td></tr>
   <tr><td><b>RAM</b></td><td>model (about 450 MB more) loads when Writing Tools opens and <b>unloads after 2 idle minutes</b></td></tr>
   <tr><td><b>CPU</b></td><td>inference uses about one thread per physical core (2 to 4), no OpenMP spin-waiting</td></tr>
@@ -107,11 +107,7 @@ bindd = SUPER ALT, W, Writing tools, exec, nibrift write
 ```
 
 Configuration: see `dist/config.example.toml` and copy it to `~/.config/nibrift/config.toml`.
-In **Settings → Writing → AI model**, select a GGUF chat model from Nibrift's data directory or
-a detected local Ollama model store, or choose **Browse for GGUF…** for a file elsewhere. Nibrift
-reads the weights directly with llama.cpp; a supported architecture and chat template are required.
-Cloud-only tags aren't listed. The choice takes effect on the next rewrite and survives restart.
-`options` (1 or 2, also in the app window) sets how many rewrites a short sentence gets; fewer is faster.
+`options` (1 to 3, also in the app window) sets how many rewrites a short sentence gets; fewer is faster.
 Set `trigger = "hotkey"` if you'd rather the popup never appear on its own.
 
 ## Desktop support
@@ -132,10 +128,7 @@ Nibrift uses the standard protocols that grant those powers where compositors of
 other window. On Hyprland, Replace first returns focus to the window holding the selection, and only
 pastes once it has focus.
 
-**Terminals:** automatic popups need the app to publish highlighted text to the Wayland primary
-selection. In a terminal app that captures the mouse (for example, a full-screen editor), try
-Shift-drag to use the terminal's own selection. Just copying to the regular clipboard doesn't trigger a popup.
-A terminal can't overwrite highlighted text, so Replace presses End, backspaces over
+**Terminals:** a terminal can't overwrite highlighted text, so Replace presses End, backspaces over
 the selected characters and types the new text. This assumes the selection is the end of the line you're typing.
 If you highlight scrollback output instead, it will erase that many characters from whatever is on
 your prompt. Multi-line selections are copied, not replaced.

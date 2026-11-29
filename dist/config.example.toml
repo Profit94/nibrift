@@ -7,11 +7,9 @@ debounce_ms = 200         # wait for the selection to settle
 hide_after_ms = 4000      # compact popup auto-hides if you don't touch it
 
 model = "Qwen3-0.6B-Q4_K_M.gguf"   # relative to ~/.local/share/nibrift, or an absolute path
-# Selecting an installed model in Settings saves its path as `local_model`.
-# Remove that override to use `model` again. Downloads always go to `model`.
 unload_after_secs = 120   # free the model's RAM after 2 idle minutes (0 = keep loaded)
 threads = 0               # 0 = auto (about one per physical core, 2 to 4)
-options = 2               # rewrites offered per tone in Writing Tools: 1 or 2
+options = 3               # rewrites offered per tone in Writing Tools: 1, 2 or 3
 
 dialect = "american"      # american | british | canadian | australian | indian
 words = []                # names the spell checker must never change, e.g. ["Kubernetes", "solx"]

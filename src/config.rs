@@ -4,8 +4,6 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
-pub const MAX_OPTIONS: usize = 2;
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -22,15 +20,13 @@ pub struct Config {
     pub hide_after_ms: u64,
     /// GGUF model file. Relative paths resolve against the data dir.
     pub model: String,
-    /// Installed file chosen in Settings, independent of the download target.
-    pub local_model: Option<PathBuf>,
     /// Where `nibrift download-model` fetches the default model from.
     pub model_url: String,
     /// Unload the model from RAM after this many idle seconds (0 = never).
     pub unload_after_secs: u64,
     /// CPU threads for inference (0 = auto: about one per physical core, 2 to 4).
     pub threads: i32,
-    /// How many different rewrites Writing Tools offers per tone (1 or 2).
+    /// How many different rewrites Writing Tools offers per tone (1 to 3).
     pub options: usize,
     /// Spelling dialect for Harper: american, british, canadian, australian, indian.
     pub dialect: String,
@@ -51,13 +47,12 @@ impl Default for Config {
             debounce_ms: 200,
             hide_after_ms: 4000,
             model: "Qwen3-0.6B-Q4_K_M.gguf".into(),
-            local_model: None,
             model_url:
                 "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
                     .into(),
             unload_after_secs: 120,
             threads: 0,
-            options: MAX_OPTIONS,
+            options: 3,
             dialect: "american".into(),
             words: Vec::new(),
             terminals: [
@@ -87,10 +82,6 @@ impl Config {
     }
 
     pub fn model_path(&self) -> PathBuf {
-        self.local_model.clone().unwrap_or_else(|| self.download_path())
-    }
-
-    pub fn download_path(&self) -> PathBuf {
         let p = PathBuf::from(shellexpand(&self.model));
         if p.is_absolute() { p } else { data_dir().join(p) }
     }
@@ -105,7 +96,7 @@ impl Config {
     }
 
     pub fn n_options(&self) -> usize {
-        self.options.clamp(1, MAX_OPTIONS)
+        self.options.clamp(1, 3)
     }
 
     pub fn is_terminal(&self, class: &str) -> bool {
@@ -119,35 +110,27 @@ impl Config {
 
 /// Remembers the popup on/off switch, keeping any other settings in the file.
 pub fn save_trigger(auto: bool) {
-    if let Err(e) = save("trigger", toml::Value::String(if auto { "auto" } else { "hotkey" }.into())) {
-        eprintln!("nibrift: could not save trigger: {e}");
-    }
+    save("trigger", toml::Value::String(if auto { "auto" } else { "hotkey" }.into()));
 }
 
 /// Remembers how many rewrites to offer.
 pub fn save_options(n: usize) {
-    if let Err(e) = save("options", toml::Value::Integer(n as i64)) {
-        eprintln!("nibrift: could not save options: {e}");
-    }
+    save("options", toml::Value::Integer(n as i64));
 }
 
-pub fn save_model(path: &std::path::Path) -> Result<(), String> {
-    let path = path.to_str().ok_or("The model path must be UTF-8.")?;
-    save("local_model", toml::Value::String(path.into()))
-}
-
-fn save(key: &str, value: toml::Value) -> Result<(), String> {
+fn save(key: &str, value: toml::Value) {
     let dir = config_dir();
     let path = dir.join("config.toml");
-    let mut table: toml::Table = match std::fs::read_to_string(&path) {
-        Ok(s) => toml::from_str(&s).map_err(|e| format!("Invalid config: {e}"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(e) => return Err(e.to_string()),
-    };
+    let mut table: toml::Table = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
     table.insert(key.into(), value);
-    let data = toml::to_string(&table).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    gtk::glib::file_set_contents(&path, data.as_bytes()).map_err(|e| e.to_string())
+    let saved = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, table.to_string()));
+    if let Err(e) = saved {
+        eprintln!("nibrift: could not save {}: {e}", path.display());
+    }
 }
 
 pub fn config_dir() -> PathBuf {

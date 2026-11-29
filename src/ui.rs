@@ -2,7 +2,7 @@
 //! Writing Tools panel. It is a layer-shell overlay that never takes keyboard
 //! focus, so the app holding the selection stays focused and can be pasted into.
 
-use crate::config::{self, Config, MAX_OPTIONS};
+use crate::config::{self, Config};
 use crate::desktop;
 use crate::download;
 use crate::engine::{Action, Engine, Event, Job};
@@ -21,6 +21,8 @@ const PANEL_H: i32 = 460;
 const GAP: i32 = 14;
 /// Width of the list of fixes under the compact bar.
 const FIX_LIST_W: i32 = 330;
+/// The most rewrites Writing Tools can offer at once.
+const MAX_OPTIONS: usize = 3;
 
 #[derive(Default)]
 struct State {
@@ -58,7 +60,6 @@ struct OptRow {
 
 pub struct Ui {
     cfg: Config,
-    model_path: RefCell<std::path::PathBuf>,
     /// Live value of `trigger = "auto"`; the app window can change it.
     trigger_auto: Cell<bool>,
     /// Live value of `options`; the app window can change it.
@@ -66,7 +67,6 @@ pub struct Ui {
     home: RefCell<Option<gtk::ApplicationWindow>>,
     engine: Engine,
     win: gtk::ApplicationWindow,
-    viewport: gtk::ScrolledWindow,
     layer: bool,
     stack: gtk::Stack,
     copy_label: gtk::Label,
@@ -163,7 +163,7 @@ impl Ui {
         // ---------- expanded panel
         let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
         let close_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Close))
+            .child(&doodle(Glyph::Close, 13))
             .css_classes(["q", "icon", "soft", "round"])
             .valign(gtk::Align::Center)
             .tooltip_text("Close")
@@ -221,17 +221,15 @@ impl Ui {
             header.add_controller(drag);
         }
 
-        // Let longer tab names claim their share on narrow outputs.
+        // A full-width segmented control with four equal tabs.
         let chip_row = hbox(2);
         chip_row.add_css_class("seg");
+        chip_row.set_homogeneous(true);
         chip_row.set_hexpand(true);
         let chips: Vec<_> = Action::ALL
             .iter()
             .map(|&a| {
-                let label = gtk::Label::builder().label(a.label())
-                    .ellipsize(gtk::pango::EllipsizeMode::End).build();
-                let b = gtk::Button::builder().child(&label).hexpand(true)
-                    .tooltip_text(a.label()).css_classes(["chip"]).build();
+                let b = gtk::Button::builder().label(a.label()).css_classes(["chip"]).build();
                 chip_row.append(&b);
                 (a, b)
             })
@@ -312,7 +310,7 @@ impl Ui {
             .visible(false)
             .build();
         let retry_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Retry))
+            .child(&doodle(Glyph::Retry, 14))
             .css_classes(["q", "icon", "soft"])
             .tooltip_text("Write new options")
             .build();
@@ -349,32 +347,7 @@ impl Ui {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
         root.append(&stack);
         root.append(&fix_card);
-        let viewport = gtk::ScrolledWindow::builder()
-            .propagate_natural_width(true)
-            .propagate_natural_height(true)
-            .child(&root)
-            .build();
-        win.set_child(Some(&viewport));
-        if desktop::pointer_pos().is_none() {
-            let viewport = viewport.clone();
-            let panel = panel.clone();
-            let card = fix_card.clone();
-            win.connect_realize(move |win| {
-                let Some(surface) = win.surface() else { return };
-                let (view, panel, card) = (viewport.clone(), panel.clone(), card.clone());
-                let weak = win.downgrade();
-                surface.connect_enter_monitor(move |_, monitor| {
-                    let Some(win) = weak.upgrade() else { return };
-                    let g = monitor.geometry();
-                    let top = if layer { 48.min((g.height() - PANEL_H).max(0)) } else { 0 };
-                    if layer { win.set_margin(Edge::Top, top); }
-                    panel.set_width_request(PANEL_W.min(g.width()));
-                    card.set_width_request(FIX_LIST_W.min(g.width()));
-                    view.set_max_content_width(g.width());
-                    view.set_max_content_height(g.height() - top);
-                });
-            });
-        }
+        win.set_child(Some(&root));
 
         let trigger_auto = Cell::new(cfg.trigger == "auto");
         let n_options = Cell::new(cfg.n_options());
@@ -382,11 +355,9 @@ impl Ui {
             trigger_auto,
             n_options,
             home: RefCell::new(None),
-            model_path: RefCell::new(cfg.model_path()),
             cfg,
             engine,
             win,
-            viewport,
             layer,
             stack,
             copy_label,
@@ -701,52 +672,6 @@ impl Ui {
         }
     }
 
-    fn show_model_name(&self, label: &gtk::Label, installed: &[(String, std::path::PathBuf)]) {
-        let path = self.model_path.borrow();
-        let name = installed.iter().find(|(_, p)| p == &*path).map(|(n, _)| n.as_str())
-            .or_else(|| path.file_stem().and_then(|s| s.to_str())).unwrap_or("Local model");
-        label.set_text(if path.is_file() { name } else { "Not installed" });
-        label.set_tooltip_text(path.to_str());
-    }
-
-    fn select_model(self: &Rc<Self>, path: std::path::PathBuf) -> Result<(), String> {
-        if !crate::models::is_gguf(&path) {
-            return Err("Choose a readable GGUF model file.".into());
-        }
-        config::save_model(&path)?;
-        self.hide();
-        self.engine.submit(Job::SetModel(path.clone()));
-        self.model_path.replace(path);
-        Ok(())
-    }
-
-    async fn choose_model(self: &Rc<Self>, parent: &gtk::ApplicationWindow, label: &gtk::Label) {
-        use gtk::gio;
-        let filter = gtk::FileFilter::new();
-        filter.set_name(Some("GGUF chat models"));
-        filter.add_suffix("gguf");
-        let filters = gio::ListStore::new::<gtk::FileFilter>();
-        filters.append(&filter);
-        let dialog = gtk::FileDialog::builder().title("Choose a local GGUF chat model")
-            .filters(&filters).modal(true).build();
-        if let Some(dir) = self.model_path.borrow().parent().filter(|dir| dir.is_dir()) {
-            dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
-        }
-        let error = match dialog.open_future(Some(parent)).await {
-            Ok(file) => {
-                let result = file.path().ok_or_else(|| "Choose a file on this computer.".to_string())
-                    .and_then(|path| self.select_model(path));
-                self.show_model_name(label, &crate::models::installed(&[]));
-                result.err()
-            }
-            Err(e) if e.matches(gtk::DialogError::Dismissed) => None,
-            Err(e) => Some(e.to_string()),
-        };
-        if let Some(message) = error {
-            gtk::AlertDialog::builder().message(message).build().show(Some(parent));
-        }
-    }
-
     fn build_home(self: &Rc<Self>) -> gtk::ApplicationWindow {
         let app = self.win.application().expect("popup belongs to the application");
         let window = gtk::ApplicationWindow::builder()
@@ -759,7 +684,7 @@ impl Ui {
             .build();
 
         let close = gtk::Button::builder()
-            .child(&doodle(Glyph::Close))
+            .child(&doodle(Glyph::Close, 13))
             .css_classes(["q", "icon", "soft", "round"])
             .valign(gtk::Align::Center)
             .tooltip_text("Close")
@@ -787,7 +712,7 @@ impl Ui {
             }
         });
 
-        // How many rewrites to offer.
+        // How many rewrites to offer: a small 1 / 2 / 3 toggle.
         let counts = hbox(2);
         counts.add_css_class("seg");
         counts.add_css_class("small");
@@ -815,56 +740,14 @@ impl Ui {
             });
         }
 
+        let model = self.cfg.model_path();
+        let model_name = model.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let model_state = if model.is_file() { model_name } else { "Not installed".to_string() };
         let model_value = gtk::Label::builder()
+            .label(model_state)
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(22)
             .css_classes(["status"])
             .build();
-        let choose = gtk::MenuButton::builder().child(&model_value).valign(gtk::Align::Center)
-            .css_classes(["model-choice"])
-            .tooltip_text("Choose a local GGUF chat model").build();
-        let w = Rc::downgrade(self);
-        let parent = window.downgrade();
-        choose.connect_map(move |button| {
-            let (Some(ui), Some(parent)) = (w.upgrade(), parent.upgrade()) else { return };
-            let installed = crate::models::installed(&[ui.cfg.download_path(), ui.model_path.borrow().clone()]);
-            ui.show_model_name(&model_value, &installed);
-            let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            let scroll = gtk::ScrolledWindow::builder().child(&list).max_content_height(240)
-                .propagate_natural_width(true).propagate_natural_height(true).build();
-            let pop = gtk::Popover::builder().child(&scroll).css_classes(["model-menu"]).build();
-            for (name, path) in installed {
-                let caption = gtk::Label::builder().label(&name).max_width_chars(28)
-                    .ellipsize(gtk::pango::EllipsizeMode::End).build();
-                let item = gtk::Button::builder().child(&caption).tooltip_text(&name).build();
-                list.append(&item);
-                let (weak, parent, label, pop) = (Rc::downgrade(&ui), parent.downgrade(), model_value.clone(), pop.downgrade());
-                item.connect_clicked(move |_| {
-                    let Some(ui) = weak.upgrade() else { return };
-                    if let Some(p) = pop.upgrade() { p.popdown(); }
-                    match ui.select_model(path.clone()) {
-                        Ok(()) => {
-                            label.set_text(&name);
-                            label.set_tooltip_text(path.to_str());
-                        }
-                        Err(e) => gtk::AlertDialog::builder().message(e).build().show(parent.upgrade().as_ref()),
-                    }
-                });
-            }
-            let browse = gtk::Button::with_label("Browse for GGUF…");
-            list.append(&browse);
-            let label = model_value.clone();
-            let parent = parent.downgrade();
-            let menu = pop.downgrade();
-            let weak = Rc::downgrade(&ui);
-            browse.connect_clicked(move |_| {
-                if let Some(pop) = menu.upgrade() { pop.popdown(); }
-                let (Some(ui), Some(parent)) = (weak.upgrade(), parent.upgrade()) else { return };
-                let label = label.clone();
-                glib::spawn_future_local(async move { ui.choose_model(&parent, &label).await });
-            });
-            button.set_popover(Some(&pop));
-        });
         let quit = gtk::Button::builder()
             .label("Quit Nibrift")
             .css_classes(["q", "soft"])
@@ -874,7 +757,6 @@ impl Ui {
         quit.connect_clicked(move |_| a.quit());
         let hint = gtk::Label::builder()
             .label("Select text in any app to use it.")
-            .wrap(true)
             .xalign(0.0)
             .hexpand(true)
             .css_classes(["status"])
@@ -892,26 +774,10 @@ impl Ui {
         body.append(&home_group("Popup", &[home_row("Show popup on selection", &toggle)]));
         body.append(&home_group(
             "Writing",
-            &[home_row("Options per rewrite", &counts), home_row("AI model", &choose)],
+            &[home_row("Options per rewrite", &counts), home_row("AI model", &model_value)],
         ));
         body.append(&footer);
-        let scroll = gtk::ScrolledWindow::builder().child(&body)
-            .propagate_natural_height(true).propagate_natural_width(true).build();
-        window.set_child(Some(&scroll));
-        window.connect_realize(move |win| {
-            let Some(surface) = win.surface() else { return };
-            let weak = win.downgrade();
-            let scroll = scroll.clone();
-            let header = header.clone();
-            surface.connect_enter_monitor(move |_, monitor| {
-                if let Some(win) = weak.upgrade() {
-                    let g = monitor.geometry();
-                    scroll.set_max_content_width(g.width());
-                    scroll.set_max_content_height((g.height() - header.height().max(48)).max(1));
-                    win.set_default_size(PANEL_W.min(g.width()), -1);
-                }
-            });
-        });
+        window.set_child(Some(&body));
 
         let target = window.downgrade();
         close.connect_clicked(move |_| {
@@ -1064,11 +930,6 @@ impl Ui {
             Event::ModelMissing { id } if id == ai_req => {
                 self.st.borrow_mut().busy = false;
                 self.status.set_text("");
-                if *self.model_path.borrow() != self.cfg.download_path() {
-                    self.show_message("Model file missing. Choose a local GGUF file in Settings.", "error");
-                    self.download_btn.set_visible(false);
-                    return;
-                }
                 self.show_message(
                     "The on-device model isn't installed yet. It's a one-time ~400 MB \
                      download; after that everything runs locally and offline.",
@@ -1227,7 +1088,7 @@ impl Ui {
         self.download_btn.set_visible(false);
         self.show_message("Downloading the on-device model…", "placeholder");
         let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
-        let (url, path) = (self.cfg.model_url.clone(), self.cfg.download_path());
+        let (url, path) = (self.cfg.model_url.clone(), self.cfg.model_path());
         let part = download::part_path(&path);
         std::thread::spawn(move || {
             let _ = tx.send_blocking(download::fetch(&url, &path, false));
@@ -1239,9 +1100,6 @@ impl Ui {
             match rx.try_recv() {
                 Ok(res) => {
                     ui.st.borrow_mut().downloading = false;
-                    if *ui.model_path.borrow() != ui.cfg.download_path() {
-                        return glib::ControlFlow::Break;
-                    }
                     match res {
                         Ok(()) => {
                             ui.status.set_text("Model ready");
@@ -1259,9 +1117,7 @@ impl Ui {
                 }
                 Err(_) => {
                     let mb = std::fs::metadata(&part).map_or(0, |m| m.len()) / 1_000_000;
-                    if *ui.model_path.borrow() == ui.cfg.download_path() {
-                        ui.status.set_text(&format!("{mb} MB"));
-                    }
+                    ui.status.set_text(&format!("{mb} MB"));
                     glib::ControlFlow::Continue
                 }
             }
@@ -1329,22 +1185,6 @@ impl Ui {
     /// Positions the popup just below the pointer (or above it near the
     /// bottom edge) on whichever monitor the pointer is on.
     fn place(&self) {
-        let anchor = desktop::pointer_anchor();
-        let monitor = anchor.as_ref().and_then(|a| a.monitor.as_ref()).and_then(|m| gdk_monitor(&m.name))
-            .or_else(|| {
-                let display = gdk::Display::default()?;
-                self.win.surface().and_then(|s| display.monitor_at_surface(&s))
-                    .or_else(|| display.monitors().item(0)?.downcast().ok())
-            });
-        let (mw, mh) = monitor.as_ref().map_or((PANEL_W, PANEL_H), |m| {
-            let g = m.geometry();
-            (g.width(), g.height())
-        });
-        let panel = self.stack.child_by_name("panel").unwrap();
-        panel.set_width_request(PANEL_W.min(mw));
-        self.fix_card.set_width_request(FIX_LIST_W.min(mw));
-        self.viewport.set_max_content_width(mw);
-        self.viewport.set_max_content_height(mh);
         if !self.layer {
             return;
         }
@@ -1353,22 +1193,19 @@ impl Ui {
             win.set_anchor(e, false);
             win.set_margin(e, 0);
         }
-        let Some(a) = anchor else {
+        let Some(a) = desktop::pointer_anchor() else {
             // No pointer position on this compositor: top-centre of the output.
             win.set_anchor(Edge::Top, true);
-            let margin = 48.min((mh - PANEL_H).max(0));
-            win.set_margin(Edge::Top, margin);
-            self.viewport.set_max_content_height(mh - margin);
+            win.set_margin(Edge::Top, 48);
             return;
         };
+        let (mw, mh) = a.monitor.as_ref().map_or((1920, 1080), |m| m.logical_size());
         if let Some(m) = a.monitor.as_ref().and_then(|m| gdk_monitor(&m.name)) {
             win.set_monitor(Some(&m));
         }
         win.set_anchor(Edge::Left, true);
-        let left = (a.x - 10).clamp(0, (mw - PANEL_W).max(0));
-        win.set_margin(Edge::Left, left);
-        self.viewport.set_max_content_width(mw - left);
-        let above = a.y + GAP + PANEL_H > mh && a.y > mh / 2;
+        win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - PANEL_W).max(0)));
+        let above = a.y + GAP + PANEL_H > mh;
         // The fix list opens away from the pointer, so the bar stays where it
         // is: growing the other way would slide the list under the pointer and
         // a click meant for Fix would apply a single fix instead.
@@ -1379,11 +1216,13 @@ impl Ui {
                 root.reorder_child_after(&self.fix_card, root.last_child().as_ref());
             }
         }
-        let (edge, offset) = if above { (Edge::Bottom, mh - a.y) } else { (Edge::Top, a.y) };
-        let margin = (offset + GAP).clamp(0, (mh - PANEL_H).max(0));
-        win.set_anchor(edge, true);
-        win.set_margin(edge, margin);
-        self.viewport.set_max_content_height(mh - margin);
+        if above {
+            win.set_anchor(Edge::Bottom, true);
+            win.set_margin(Edge::Bottom, (mh - a.y + GAP).max(0));
+        } else {
+            win.set_anchor(Edge::Top, true);
+            win.set_margin(Edge::Top, a.y + GAP);
+        }
     }
 }
 
@@ -1492,7 +1331,7 @@ fn gdk_monitor(connector: &str) -> Option<gdk::Monitor> {
 }
 
 fn home_row(title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).wrap(true).build();
+    let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).build();
     let row = hbox(12);
     row.add_css_class("home-row");
     row.append(&label);
@@ -1545,7 +1384,7 @@ fn fix_row(fix: &Fix, tick: bool) -> gtk::Button {
     let row = hbox(8);
     if tick {
         let mark = gtk::Box::builder().css_classes(["tick"]).valign(gtk::Align::Center).build();
-        mark.append(&doodle(Glyph::Check));
+        mark.append(&doodle(Glyph::Check, 12));
         row.append(&mark);
     }
     row.append(&old);
@@ -1580,7 +1419,7 @@ fn hbox(spacing: i32) -> gtk::Box {
 
 fn button_with_icon(glyph: Glyph, label: &str) -> (gtk::Button, gtk::Label) {
     let row = hbox(6);
-    row.append(&doodle(glyph));
+    row.append(&doodle(glyph, 15));
     let l = gtk::Label::new(Some(label));
     row.append(&l);
     (gtk::Button::builder().child(&row).css_classes(["q"]).build(), l)
@@ -1723,11 +1562,7 @@ fn drawing(size: i32) -> gtk::DrawingArea {
 }
 
 /// A small button icon in the theme's text color.
-fn doodle(glyph: Glyph) -> gtk::DrawingArea {
-    let size = match glyph {
-        Glyph::Check => 12, // Inside the smaller proofread checkbox.
-        _ => 16, // Same logical canvas as the nib in the bar and headers.
-    };
+fn doodle(glyph: Glyph, size: i32) -> gtk::DrawingArea {
     let da = drawing(size);
     da.set_draw_func(move |da, cr, w, h| {
         let c = da.color();
@@ -1754,25 +1589,54 @@ const WIPE: [(Rgb, f64); 3] = [(rgb(0x5a, 0x3e, 0x43), 0.0), (rgb(0x9f, 0x64, 0x
 const WIPE_FROM: f64 = 0.0;
 const WIPE_TO: f64 = 125.0;
 
-/// A number in a small disc, laid out with the desktop's font metrics.
+/// The bare nib, with no tile. Darker copies of it can wipe in ahead of the full colour.
+/// A number in a small disc. A label centres the font's line box, which leaves
+/// digits off-centre with many fonts, so this centres the drawn shape itself
+/// and looks the same whatever font the desktop uses.
 #[derive(Clone)]
 struct Badge {
-    area: gtk::Label,
+    area: gtk::DrawingArea,
+    text: Rc<RefCell<String>>,
 }
 
 impl Badge {
+    const SIZE: i32 = 18;
+    const FONT_PX: f64 = 11.0;
+
     fn new(text: &str, classes: &[&str], valign: gtk::Align) -> Self {
-        let area = gtk::Label::builder()
-            .label(text)
+        let area = gtk::DrawingArea::builder()
+            .content_width(Self::SIZE)
+            .content_height(Self::SIZE)
             .valign(valign)
             .halign(gtk::Align::Center)
             .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
             .build();
-        Self { area }
+        let text = Rc::new(RefCell::new(text.to_string()));
+        let shown = text.clone();
+        area.set_draw_func(move |da, cr, w, h| {
+            let text = shown.borrow();
+            let family = da.pango_context().font_description().and_then(|d| d.family());
+            let family = family.as_ref().and_then(|f| f.split(',').next()).unwrap_or("sans-serif").trim();
+            cr.select_font_face(family, gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
+            cr.set_font_size(Self::FONT_PX);
+            let Ok(ink) = cr.text_extents(&text) else { return };
+            let c = da.color();
+            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+            cr.move_to(
+                (w as f64 - ink.width()) / 2.0 - ink.x_bearing(),
+                (h as f64 - ink.height()) / 2.0 - ink.y_bearing(),
+            );
+            let _ = cr.show_text(&text);
+        });
+        Self { area, text }
     }
 
     fn set_text(&self, text: &str) {
-        self.area.set_text(text);
+        // Two digits need a wider pill; one digit stays a circle.
+        let extra = text.chars().count().saturating_sub(1) as i32 * 7;
+        self.area.set_content_width(Self::SIZE + extra);
+        *self.text.borrow_mut() = text.to_string();
+        self.area.queue_draw();
     }
 }
 

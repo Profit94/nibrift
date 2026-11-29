@@ -130,7 +130,7 @@ pub fn read_clipboard_text() -> Option<String> {
 
 pub fn read_primary_text() -> Option<String> {
     let out = Command::new("wl-paste")
-        .args(["--primary", "--no-newline", "--type", "text"])
+        .args(["--primary", "--no-newline", "--type", "text/plain"])
         .output()
         .ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())

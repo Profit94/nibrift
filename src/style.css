@@ -5,12 +5,6 @@
    renderer draws without a GPU. The window repaints only on change.
    The @nb_* colors come from the palette in ui.rs. */
 
-/* GTK sizes are logical pixels; output scaling applies to type and artwork together. */
-window.nibrift, window.nibrift-app, popover.model-menu {
-  font-family: "Noto Sans", "DejaVu Sans", sans-serif;
-  font-size: 13px;
-}
-
 window.nibrift,
 window.nibrift.background,
 window.nibrift.csd,
@@ -51,7 +45,7 @@ button.q {
 button.q:hover  { background-color: @nb_hover; }
 button.q:active { background-color: @nb_pressed; transform: scale(0.94); }
 button.q.icon   { padding: 0; }
-button.q.icon:active { transform: scale(0.94); }
+button.q.icon:active { transform: scale(0.82) rotate(-8deg); }
 button.q.round  { min-height: 24px; min-width: 24px; }
 button.q.soft   { background-color: @nb_surface; }
 button.q.soft:hover { background-color: @nb_pressed; }
@@ -146,6 +140,7 @@ window.nibrift-app,
 window.nibrift-app.csd {
   background-color: @nb_bg;
   color: @nb_fg;
+  font-size: 13px;
   box-shadow: none;
   border-radius: 0;
   outline: none;
@@ -166,36 +161,6 @@ window.nibrift-app headerbar {
 .group-label { padding: 0 4px; font-size: 12px; font-weight: 600; }
 .home-row { min-height: 46px; padding: 0 12px; }
 .home-row .seg { margin-right: -4px; }
-.model-choice > button {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  border-radius: 999px;
-  padding: 2px 8px;
-}
-.model-choice > button:hover { background: @nb_hover; }
-.model-menu contents {
-  background: @nb_surface;
-  color: @nb_fg;
-  border: 1px solid @nb_border;
-  border-radius: 12px;
-  padding: 4px;
-}
-.model-menu button {
-  min-height: 26px;
-  padding: 0 10px;
-  background: transparent;
-  color: @nb_fg;
-  box-shadow: none;
-  border: none;
-  border-radius: 8px;
-}
-.model-menu button:hover { background: @nb_hover; }
-.model-menu button:active { background: @nb_pressed; }
-window.nibrift-app button:focus-visible, .model-menu button:focus-visible {
-  outline: 1px solid @nb_fg;
-  outline-offset: -2px;
-}
 /* Pill switch; GTK's on/off glyphs are hidden. */
 switch {
   min-width: 40px;
@@ -212,7 +177,7 @@ switch {
 switch:hover { background-color: @nb_pressed; }
 switch:checked { background-color: @nb_primary; }
 switch:checked:hover { background-color: @nb_primary_hover; }
-switch image { opacity: 0; min-width: 0; min-height: 0; }
+switch image { color: transparent; min-width: 0; min-height: 0; -gtk-icon-size: 0; }
 switch > slider {
   min-width: 18px;
   min-height: 18px;
