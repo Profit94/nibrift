@@ -5,6 +5,14 @@
    renderer draws without a GPU. The window repaints only on change.
    The @nb_* colors come from the palette in ui.rs. */
 
+/* GTK sizes are logical pixels; output scaling applies to type and artwork together. */
+window.nibrift,
+window.nibrift-app,
+popover,
+tooltip {
+  font-family: "DM Sans", sans-serif;
+}
+
 window.nibrift,
 window.nibrift.background,
 window.nibrift.csd,
@@ -49,8 +57,8 @@ button.q.icon:active { transform: scale(0.82) rotate(-8deg); }
 button.q.round  { min-height: 24px; min-width: 24px; }
 button.q.soft   { background-color: @nb_surface; }
 button.q.soft:hover { background-color: @nb_pressed; }
-.bar button.q.soft, .head button.q.soft, headerbar button.q.soft { background-color: @nb_hover; }
-.bar button.q.soft:hover, .head button.q.soft:hover, headerbar button.q.soft:hover { background-color: @nb_pressed; }
+.bar button.q.soft, .head button.q.soft, headerbar button.q.soft, .home-row button.q.soft { background-color: @nb_hover; }
+.bar button.q.soft:hover, .head button.q.soft:hover, headerbar button.q.soft:hover, .home-row button.q.soft:hover { background-color: @nb_pressed; }
 button.q.fix    { padding: 0 5px 0 11px; }
 button.q.primary { background-color: @nb_primary; color: @nb_on_primary; font-weight: 600; }
 button.q.primary:hover  { background-color: @nb_primary_hover; }
@@ -81,7 +89,7 @@ button.q:disabled { color: @nb_disabled; }
 
 button.chip {
   min-height: 26px;
-  padding: 0 4px;
+  padding: 0 7px;
   border-radius: 999px;
   border: none;
   outline: none;
@@ -158,9 +166,19 @@ window.nibrift-app headerbar {
 .home { padding: 4px 12px 12px; }
 .home-title { font-weight: 600; }
 .home-foot { padding-left: 4px; }
+.group-head { padding: 0 4px; }
 .group-label { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.group-head .group-label { padding: 0; }
+button.q.compact {
+  min-height: 22px;
+  padding: 0 10px;
+  font-size: 11px;
+}
 .home-row { min-height: 46px; padding: 0 12px; }
 .home-row .seg { margin-right: -4px; }
+button.row.model-row { min-height: 40px; padding: 6px 12px; }
+.model-name { font-weight: 400; color: @nb_fg; }
+.active-model .model-name { font-weight: 600; }
 /* Pill switch; GTK's on/off glyphs are hidden. */
 switch {
   min-width: 40px;

@@ -2,8 +2,10 @@ mod config;
 mod desktop;
 mod download;
 mod engine;
+mod fonts;
 mod grammar;
 mod llm;
+mod models;
 mod selection;
 mod ui;
 
@@ -27,7 +29,7 @@ USAGE:
     nibrift quit                Stop the running service
     nibrift download-model      Fetch the default on-device model (~400 MB, once)
     nibrift check [TEXT]        Fix spelling/grammar instantly (reads stdin if no TEXT)
-    nibrift ai ACTION [TEXT]    Run an AI action: proofread, rewrite, casual, professional
+    nibrift ai ACTION [TEXT]    Run an AI action: proofread, rewrite, rephrase, casual, professional
 
 Config: ~/.config/nibrift/config.toml    Model: ~/.local/share/nibrift/
 ";
@@ -61,6 +63,7 @@ fn run_service() -> glib::ExitCode {
     if std::env::var_os("GSK_RENDERER").is_none() {
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
+    fonts::register();
 
     let app = gtk::Application::builder()
         .application_id(APP_ID)
@@ -192,7 +195,7 @@ fn cli_ai(args: &[String]) -> glib::ExitCode {
 
 fn cli_download() -> glib::ExitCode {
     let cfg = Config::load();
-    let path = cfg.model_path();
+    let path = cfg.download_path();
     if path.is_file() {
         println!("Model already installed: {}", path.display());
         return glib::ExitCode::SUCCESS;

@@ -8,6 +8,7 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::logit_bias::LlamaLogitBias;
+use llama_cpp_2::{LlamaBackendDeviceType, list_llama_ggml_backend_devices};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ pub struct Llm {
     model: Option<LlamaModel>,
     path: PathBuf,
     threads: i32,
+    gpu_layers: u32,
 }
 
 impl Llm {
@@ -29,16 +31,25 @@ impl Llm {
         if std::env::var_os("NIBRIFT_DEBUG").is_none() {
             backend.void_logs();
         }
-        Ok(Self { backend, model: None, path, threads })
+        // Only offload to GPU automatically when a discrete GPU/accelerator is present
+        // (integrated UMA GPUs like Intel HD Graphics share system RAM and are slower than CPU).
+        let gpu_layers = std::env::var("NIBRIFT_GPU_LAYERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| if has_discrete_gpu() { 99 } else { 0 });
+        Ok(Self { backend, model: None, path, threads, gpu_layers })
     }
 
     pub fn model_exists(&self) -> bool {
         self.path.is_file()
     }
 
-    /// Loads the model now if it exists; failures surface on the real request.
-    pub fn warm(&mut self) {
-        let _ = self.model();
+    /// Switches to a different local GGUF model file, unloading the previous one.
+    pub fn set_path(&mut self, path: PathBuf) {
+        if self.path != path {
+            self.model = None;
+            self.path = path;
+        }
     }
 
     /// Loads the model if it isn't in memory yet.
@@ -57,11 +68,9 @@ impl Llm {
             }
             // Read the weights straight into llama.cpp's (repacked) buffers instead
             // of mmapping: otherwise a second, file-backed copy lingers in RSS.
-            let mut params = LlamaModelParams::default().with_use_mmap(false);
-            // For benchmarking a GPU build: 0 keeps every layer on the CPU, 99 moves all to the GPU.
-            if let Some(n) = std::env::var("NIBRIFT_GPU_LAYERS").ok().and_then(|v| v.parse().ok()) {
-                params = params.with_n_gpu_layers(n);
-            }
+            let params = LlamaModelParams::default()
+                .with_use_mmap(false)
+                .with_n_gpu_layers(self.gpu_layers);
             let m = LlamaModel::load_from_file(&self.backend, &self.path, &params)
                 .map_err(|e| format!("Could not load model: {e}"))?;
             self.model = Some(m);
@@ -76,12 +85,7 @@ impl Llm {
         let threads = self.threads;
         let model = self.model.as_ref().ok_or("model-missing")?;
 
-        let msgs = [
-            LlamaChatMessage::new("system".into(), system.into()).map_err(|e| e.to_string())?,
-            LlamaChatMessage::new("user".into(), user.into()).map_err(|e| e.to_string())?,
-        ];
-        let tmpl = model.chat_template(None).map_err(|e| e.to_string())?;
-        let mut prompt = model.apply_chat_template(&tmpl, &msgs, true).map_err(|e| e.to_string())?;
+        let mut prompt = format_prompt(model, system, user)?;
         // Qwen3 models are hybrid reasoners; an empty think block is how their own
         // template disables thinking. Other ChatML models would echo it as text.
         if model.meta_val_str("general.architecture").is_ok_and(|a| a.starts_with("qwen3")) {
@@ -96,11 +100,14 @@ impl Llm {
         let max_tokens = max_tokens.min(budget);
         let n_ctx = (tokens.len() + max_tokens).div_ceil(256) * 256;
 
+        let offload = self.gpu_layers > 0;
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx.min(MAX_CTX) as u32))
             .with_n_batch(N_BATCH as u32)
             .with_n_threads(threads)
-            .with_n_threads_batch(threads);
+            .with_n_threads_batch(threads)
+            .with_offload_kqv(offload)
+            .with_op_offload(offload);
         let mut ctx = model.new_context(&self.backend, ctx_params).map_err(|e| e.to_string())?;
 
         let mut batch = LlamaBatch::new(N_BATCH, 1);
@@ -208,4 +215,40 @@ impl Prompt<'_> {
         }
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
+}
+
+/// Checks that `path` is a readable GGUF model file.
+pub fn is_gguf(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok_and(|()| &magic == b"GGUF")
+}
+
+/// Formats `system` and `user` using the model's embedded chat template,
+/// falling back to a user-only message (for templates without a system role)
+/// or a plain prompt if the GGUF has no chat template metadata.
+fn format_prompt(model: &LlamaModel, system: &str, user: &str) -> Result<String, String> {
+    if let Ok(tmpl) = model.chat_template(None) {
+        let msgs = [
+            LlamaChatMessage::new("system".into(), system.into()).map_err(|e| e.to_string())?,
+            LlamaChatMessage::new("user".into(), user.into()).map_err(|e| e.to_string())?,
+        ];
+        if let Ok(prompt) = model.apply_chat_template(&tmpl, &msgs, true) {
+            return Ok(prompt);
+        }
+        let combined = [LlamaChatMessage::new("user".into(), format!("{system}\n\n{user}"))
+            .map_err(|e| e.to_string())?];
+        if let Ok(prompt) = model.apply_chat_template(&tmpl, &combined, true) {
+            return Ok(prompt);
+        }
+    }
+    Ok(format!("System: {system}\n\nUser: {user}\n\nAssistant:\n"))
+}
+
+fn has_discrete_gpu() -> bool {
+    list_llama_ggml_backend_devices()
+        .into_iter()
+        .any(|d| matches!(d.device_type, LlamaBackendDeviceType::Gpu | LlamaBackendDeviceType::Accelerator))
 }

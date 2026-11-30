@@ -2,15 +2,17 @@
 //! Writing Tools panel. It is a layer-shell overlay that never takes keyboard
 //! focus, so the app holding the selection stays focused and can be pasted into.
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, MAX_OPTIONS};
 use crate::desktop;
 use crate::download;
 use crate::engine::{Action, Engine, Event, Job};
 use crate::grammar::{self, Fix};
+use crate::models;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,8 +23,6 @@ const PANEL_H: i32 = 460;
 const GAP: i32 = 14;
 /// Width of the list of fixes under the compact bar.
 const FIX_LIST_W: i32 = 330;
-/// The most rewrites Writing Tools can offer at once.
-const MAX_OPTIONS: usize = 3;
 
 #[derive(Default)]
 struct State {
@@ -30,9 +30,6 @@ struct State {
     /// The compact bar's Fix button: the fully fixed text and each fix in it.
     fixed: Option<String>,
     bar_fixes: Vec<Fix>,
-    /// Proofread: every fix found, and whether it is still ticked.
-    fixes: Vec<Fix>,
-    keep: Vec<bool>,
     /// Rewrites: the finished options by slot, and the one picked.
     options: Vec<Option<String>>,
     selected: usize,
@@ -64,9 +61,15 @@ pub struct Ui {
     trigger_auto: Cell<bool>,
     /// Live value of `options`; the app window can change it.
     n_options: Cell<usize>,
+    /// Live path to the local GGUF model; the app window can change it.
+    model_path: RefCell<PathBuf>,
+    /// Extra local GGUF paths added during this session.
+    extra_models: RefCell<Vec<PathBuf>>,
     home: RefCell<Option<gtk::ApplicationWindow>>,
+    home_model_rows: RefCell<Option<gtk::Box>>,
     engine: Engine,
     win: gtk::ApplicationWindow,
+    scroller: gtk::ScrolledWindow,
     layer: bool,
     stack: gtk::Stack,
     copy_label: gtk::Label,
@@ -79,7 +82,6 @@ pub struct Ui {
     chips: Vec<(Action, gtk::Button)>,
     result: gtk::Label,
     result_box: gtk::Box,
-    proof_rows: gtk::Box,
     opt_box: gtk::Box,
     opts: Vec<OptRow>,
     status: gtk::Label,
@@ -226,7 +228,7 @@ impl Ui {
         chip_row.add_css_class("seg");
         chip_row.set_homogeneous(true);
         chip_row.set_hexpand(true);
-        let chips: Vec<_> = Action::ALL
+        let chips: Vec<_> = Action::PANEL
             .iter()
             .map(|&a| {
                 let b = gtk::Button::builder().label(a.label()).css_classes(["chip"]).build();
@@ -237,7 +239,7 @@ impl Ui {
         let tabs = gtk::Box::builder().css_classes(["tabs"]).build();
         tabs.append(&chip_row);
 
-        // Messages and the proofread text.
+        // Messages (loading, download prompt, errors).
         let result = gtk::Label::builder()
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
@@ -249,8 +251,6 @@ impl Ui {
             .build();
         let result_box = gtk::Box::builder().css_classes(["result-box"]).build();
         result_box.append(&result);
-        let proof_rows = rows_box();
-        proof_rows.set_visible(false);
 
         // The rewrites, one row each.
         let opt_box = rows_box();
@@ -287,7 +287,6 @@ impl Ui {
             .css_classes(["content"])
             .build();
         content.append(&result_box);
-        content.append(&proof_rows);
         content.append(&opt_box);
         // The scroller also keeps long text from widening the panel.
         let scroller = gtk::ScrolledWindow::builder()
@@ -351,13 +350,21 @@ impl Ui {
 
         let trigger_auto = Cell::new(cfg.trigger == "auto");
         let n_options = Cell::new(cfg.n_options());
+        let model_path = RefCell::new(cfg.model_path());
+        let extra_models = RefCell::new(
+            cfg.local_models.iter().map(|s| config::resolve_model_path(s)).collect(),
+        );
         let ui = Rc::new(Self {
             trigger_auto,
             n_options,
+            model_path,
+            extra_models,
             home: RefCell::new(None),
+            home_model_rows: RefCell::new(None),
             cfg,
             engine,
             win,
+            scroller,
             layer,
             stack,
             copy_label,
@@ -370,7 +377,6 @@ impl Ui {
             chips,
             result,
             result_box,
-            proof_rows,
             opt_box,
             opts,
             status,
@@ -393,7 +399,7 @@ impl Ui {
         };
         copy_btn.connect_clicked(on(|ui| {
             let text = ui.st.borrow().text.clone();
-            ui.copy_and_close(text);
+            ui.copy_and_close(text, false);
         }));
         // Clone out first: a RefCell borrow in an `if let` scrutinee lives
         // through the block, and replace() needs to borrow mutably.
@@ -418,7 +424,7 @@ impl Ui {
         }));
         ui.copy2_btn.connect_clicked(on(|ui| {
             if let Some(r) = ui.current_result() {
-                ui.copy_and_close(r);
+                ui.copy_and_close(r, true);
             }
         }));
         ui.replace_btn.connect_clicked(on(|ui| {
@@ -445,7 +451,7 @@ impl Ui {
             });
         }
 
-        // Pointing at Fix lists what it would change.
+        // Pointing at Fix lists what it would change; moving onto Copy hides it.
         let over_fix = gtk::EventControllerMotion::new();
         let w = Rc::downgrade(&ui);
         over_fix.connect_enter(move |_, _, _| {
@@ -455,6 +461,14 @@ impl Ui {
             }
         });
         ui.fix_btn.add_controller(over_fix);
+        let over_copy = gtk::EventControllerMotion::new();
+        let w = Rc::downgrade(&ui);
+        over_copy.connect_enter(move |_, _, _| {
+            if let Some(ui) = w.upgrade() {
+                ui.fix_card.set_visible(false);
+            }
+        });
+        copy_btn.add_controller(over_copy);
 
         let motion = gtk::EventControllerMotion::new();
         let w = Rc::downgrade(&ui);
@@ -475,14 +489,27 @@ impl Ui {
         root.add_controller(motion);
 
         // Engine events → UI
-        ui.engine.submit(Job::WarmGrammar); // so the first Fix / Proofread is instant
+        ui.engine.submit(Job::WarmGrammar); // so the first Fix is instant
         let w = Rc::downgrade(&ui);
         glib::spawn_future_local(async move {
-            while let Ok(ev) = ev_rx.recv().await {
-                match w.upgrade() {
-                    Some(ui) => ui.on_event(ev),
-                    None => break,
+            while let Ok(mut ev) = ev_rx.recv().await {
+                let Some(ui) = w.upgrade() else { break };
+                // Coalesce queued Partial frames so slow/busy UI threads never lag behind tokens.
+                while let Ok(next) = ev_rx.try_recv() {
+                    match (&ev, &next) {
+                        (
+                            Event::Partial { id: id1, slot: s1, .. },
+                            Event::Partial { id: id2, slot: s2, .. },
+                        ) if id1 == id2 && s1 == s2 => {
+                            ev = next;
+                        }
+                        _ => {
+                            ui.on_event(ev);
+                            ev = next;
+                        }
+                    }
                 }
+                ui.on_event(ev);
             }
         });
 
@@ -543,13 +570,19 @@ impl Ui {
             self.engine.submit(Job::Check { id, text });
             return;
         }
-        self.present(text, true);
         if cmd == "write" {
+            self.present_for(text, true, true);
             self.open_panel();
+        } else {
+            self.present_for(text, true, false);
         }
     }
 
     fn present(self: &Rc<Self>, text: String, forced: bool) {
+        self.present_for(text, forced, false);
+    }
+
+    fn present_for(self: &Rc<Self>, text: String, forced: bool, panel_only: bool) {
         let window = desktop::active_window();
         if !forced && window.as_ref().is_some_and(|w| self.cfg.is_ignored(&w.class)) {
             return;
@@ -561,8 +594,6 @@ impl Ui {
             st.text = text.clone();
             st.fixed = None;
             st.bar_fixes.clear();
-            st.fixes.clear();
-            st.keep.clear();
             st.options.clear();
             st.action = None;
             st.busy = false;
@@ -575,33 +606,34 @@ impl Ui {
         self.fix_btn.set_visible(false);
         self.fix_card.set_visible(false);
         self.copy_label.set_text("Copy");
-        self.bar_mark.reveal();
-        self.stack.set_visible_child_name("bar");
+        self.copy2_btn.set_label("Copy");
+        if !panel_only {
+            self.bar_mark.reveal();
+            self.stack.set_visible_child_name("bar");
+        }
         self.place();
         self.win.set_visible(true);
-        self.engine.submit(Job::Check { id, text });
-        self.arm_hide(self.cfg.hide_after_ms);
+        if !panel_only {
+            self.engine.submit(Job::Check { id, text });
+            self.arm_hide(self.cfg.hide_after_ms);
+        }
     }
 
     fn open_panel(self: &Rc<Self>) {
         self.fix_card.set_visible(false);
+        self.copy2_btn.set_label("Copy");
         self.stack.set_visible_child_name("panel");
         self.cancel_hide();
-        self.run(Action::Proofread);
-        // Proofread needs no model; get it ready for the rewrite chips.
-        self.engine.submit(Job::Warm);
+        self.run(Action::Rewrite);
     }
 
     fn run(self: &Rc<Self>, action: Action) {
         let id = self.engine.next_id();
         let (n, text) = {
             let mut st = self.st.borrow_mut();
-            // Proofread has no options; a long text gets one whatever the setting.
             let n = crate::engine::option_count(&st.text, self.n_options.get());
             st.action = Some(action);
             st.ai_req = id;
-            st.fixes.clear();
-            st.keep.clear();
             st.options = vec![None; n];
             st.selected = 0;
             st.busy = true;
@@ -617,19 +649,12 @@ impl Ui {
             o.btn.set_sensitive(true);
             set_class(&o.btn, "selected", slot == 0);
         }
-        if action == Action::Proofread {
-            // Spelling and grammar never need the model, so this is instant.
-            self.show_message("Checking…", "placeholder");
-            self.status.set_text("");
-            self.engine.submit(Job::Check { id, text });
-            return;
-        }
         self.result_box.set_visible(false);
-        self.proof_rows.set_visible(false);
         self.opt_box.set_visible(true);
         let first = &self.opts[0];
         first.text.set_text("Thinking…");
         first.text.add_css_class("placeholder");
+        first.btn.set_sensitive(false);
         first.btn.set_visible(true);
         self.status.set_text(&writing(0, n));
         self.engine.submit(Job::Ai { id, action, text, options: n });
@@ -649,15 +674,10 @@ impl Ui {
         self.copy2_btn.set_sensitive(ready);
     }
 
-    /// The text Copy and Replace act on: the proofread text with the ticked
-    /// fixes, or the picked rewrite.
+    /// The text Copy and Replace act on: the picked rewrite.
     fn current_result(&self) -> Option<String> {
         let st = self.st.borrow();
-        match st.action? {
-            Action::Proofread if st.busy => None,
-            Action::Proofread => Some(grammar::apply(&st.text, &st.fixes, &st.keep)),
-            _ => st.options.get(st.selected).cloned().flatten(),
-        }
+        st.options.get(st.selected).cloned().flatten()
     }
 
     /// The window shown when Nibrift is opened from the app launcher.
@@ -666,6 +686,7 @@ impl Ui {
             let window = self.build_home();
             *self.home.borrow_mut() = Some(window);
         }
+        self.refresh_home_models();
         if let Some(window) = self.home.borrow().as_ref() {
             window.present();
             GtkWindowExt::set_focus(window, None::<&gtk::Widget>); // no focus ring on open
@@ -712,7 +733,7 @@ impl Ui {
             }
         });
 
-        // How many rewrites to offer: a small 1 / 2 / 3 toggle.
+        // How many rewrites to offer: a small 1 / 2 toggle.
         let counts = hbox(2);
         counts.add_css_class("seg");
         counts.add_css_class("small");
@@ -740,14 +761,91 @@ impl Ui {
             });
         }
 
-        let model = self.cfg.model_path();
-        let model_name = model.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let model_state = if model.is_file() { model_name } else { "Not installed".to_string() };
-        let model_value = gtk::Label::builder()
-            .label(model_state)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["status"])
+        let model_heading = gtk::Label::builder()
+            .label("AI model")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["group-label"])
             .build();
+        let add_btn = gtk::Button::builder()
+            .label("Add…")
+            .css_classes(["q", "soft", "compact"])
+            .valign(gtk::Align::Center)
+            .tooltip_text("Add a local GGUF model file")
+            .build();
+        let w = Rc::downgrade(self);
+        let win_ref = window.downgrade();
+        add_btn.connect_clicked(move |_| {
+            let Some(parent) = win_ref.upgrade() else { return };
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("GGUF models (*.gguf)"));
+            filter.add_pattern("*.gguf");
+            filter.add_pattern("*.GGUF");
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let mut builder = gtk::FileDialog::builder()
+                .title("Select Local AI Model")
+                .modal(true)
+                .filters(&filters)
+                .default_filter(&filter);
+            if let Some(ui) = w.upgrade() {
+                let current = ui.model_path.borrow().clone();
+                let dir = current
+                    .parent()
+                    .filter(|p| p.is_dir())
+                    .map(Path::to_path_buf)
+                    .or_else(|| {
+                        let d = config::data_dir();
+                        d.is_dir().then_some(d)
+                    });
+                if let Some(dir) = dir {
+                    builder = builder.initial_folder(&gio::File::for_path(dir));
+                }
+            }
+            let dialog = builder.build();
+            let w = w.clone();
+            let parent_ref = parent.downgrade();
+            dialog.open(Some(&parent), gio::Cancellable::NONE, move |res| {
+                let Ok(file) = res else { return };
+                let Some(path) = file.path() else { return };
+                let Some(ui) = w.upgrade() else { return };
+                if !crate::llm::is_gguf(&path) {
+                    gtk::AlertDialog::builder()
+                        .message("Invalid GGUF model")
+                        .detail("Please choose a readable .gguf model file.")
+                        .build()
+                        .show(parent_ref.upgrade().as_ref());
+                    return;
+                }
+                config::add_local_model(&path);
+                {
+                    let mut extra = ui.extra_models.borrow_mut();
+                    if !extra.iter().any(|p| models::same_path(p, &path)) {
+                        extra.push(path.clone());
+                    }
+                }
+                *ui.model_path.borrow_mut() = path.clone();
+                ui.engine.submit(Job::SetModel(path));
+                ui.refresh_home_models();
+            });
+        });
+        let model_head = hbox(8);
+        model_head.add_css_class("group-head");
+        model_head.append(&model_heading);
+        model_head.append(&add_btn);
+
+        let model_list = rows_box();
+        *self.home_model_rows.borrow_mut() = Some(model_list.clone());
+        let model_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(184)
+            .child(&model_list)
+            .build();
+        let model_group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+        model_group.append(&model_head);
+        model_group.append(&model_scroll);
+
         let quit = gtk::Button::builder()
             .label("Quit Nibrift")
             .css_classes(["q", "soft"])
@@ -772,10 +870,8 @@ impl Ui {
             .css_classes(["home"])
             .build();
         body.append(&home_group("Popup", &[home_row("Show popup on selection", &toggle)]));
-        body.append(&home_group(
-            "Writing",
-            &[home_row("Options per rewrite", &counts), home_row("AI model", &model_value)],
-        ));
+        body.append(&home_group("Writing", &[home_row("Options per rewrite", &counts)]));
+        body.append(&model_group);
         body.append(&footer);
         window.set_child(Some(&body));
 
@@ -798,6 +894,88 @@ impl Ui {
         });
         window.add_controller(keys);
         window
+    }
+
+    /// Rebuilds the inline list of local AI models in Settings.
+    fn refresh_home_models(self: &Rc<Self>) {
+        let Some(list) = self.home_model_rows.borrow().clone() else { return };
+        clear(&list);
+        let extra = self.extra_models.borrow().clone();
+        let found = models::discover(&self.cfg, &extra);
+        let current = self.model_path.borrow().clone();
+
+        if found.is_empty() {
+            let downloading = self.st.borrow().downloading;
+            let dl_btn = gtk::Button::builder()
+                .label(if downloading { "Downloading…" } else { "Download" })
+                .css_classes(["q", "soft"])
+                .valign(gtk::Align::Center)
+                .sensitive(!downloading)
+                .tooltip_text("Download default Qwen3-0.6B model (~400 MB)")
+                .build();
+            let w = Rc::downgrade(self);
+            dl_btn.connect_clicked(move |_| {
+                if let Some(ui) = w.upgrade() {
+                    ui.start_download();
+                    ui.refresh_home_models();
+                }
+            });
+            let empty_text = gtk::Label::builder()
+                .label("No local model installed")
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["status"])
+                .build();
+            let row = hbox(12);
+            row.add_css_class("home-row");
+            row.append(&empty_text);
+            row.append(&dl_btn);
+            list.append(&row);
+            return;
+        }
+
+        for (i, m) in found.iter().enumerate() {
+            let active = models::same_path(&m.path, &current);
+            let mark = gtk::Box::builder().css_classes(["tick"]).valign(gtk::Align::Center).build();
+            mark.append(&doodle(Glyph::Check, 12));
+            let name = gtk::Label::builder()
+                .label(&m.name)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["model-name"])
+                .build();
+            let meta_text = if m.source == "Ollama" {
+                format!("Ollama · {}", models::format_size(m.bytes))
+            } else {
+                models::format_size(m.bytes)
+            };
+            let meta = gtk::Label::builder().label(&meta_text).css_classes(["status"]).build();
+            let inner = hbox(10);
+            inner.append(&mark);
+            inner.append(&name);
+            inner.append(&meta);
+            let btn = gtk::Button::builder()
+                .child(&inner)
+                .css_classes(["row", "model-row"])
+                .tooltip_text(&*m.path.to_string_lossy())
+                .build();
+            if i > 0 {
+                btn.add_css_class("divided");
+            }
+            set_class(&btn, "off", !active);
+            set_class(&btn, "active-model", active);
+            let path = m.path.clone();
+            let w = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                let Some(ui) = w.upgrade() else { return };
+                *ui.model_path.borrow_mut() = path.clone();
+                config::save_local_model(&path);
+                ui.engine.submit(Job::SetModel(path.clone()));
+                ui.refresh_home_models();
+            });
+            list.append(&btn);
+        }
     }
 
     // ---------------------------------------------------------------- events
@@ -832,34 +1010,23 @@ impl Ui {
                     self.fix_btn.set_visible(true);
                 }
             }
-            // Proofread in Writing Tools.
-            Event::Checked { id, fixes, .. } if id == ai_req => {
-                let none = fixes.is_empty();
-                {
-                    let mut st = self.st.borrow_mut();
-                    st.busy = false;
-                    st.keep = vec![true; fixes.len()];
-                    st.fixes = fixes;
-                }
-                self.fill_proof_rows();
-                self.render_proof();
-                self.status.set_text(if none { "Looks good ✓" } else { "Untick any to keep yours" });
-                self.set_actions_sensitive(true);
-            }
             Event::Partial { id, slot, text } if id == ai_req => {
                 if let Some(o) = self.opts.get(slot).filter(|_| !text.trim().is_empty()) {
                     if slot == 0 {
-                        o.text.set_text(&text);
-                        o.text.remove_css_class("placeholder");
-                    } else if !o.btn.is_visible() {
-                        // Later options are often rewritten several times before one
-                        // is kept, so the row waits quietly instead of flickering.
-                        o.text.set_text("Writing…");
-                        o.text.add_css_class("placeholder");
-                        o.btn.set_sensitive(false);
+                        if o.text.text() != text {
+                            o.text.set_text(&text);
+                        }
+                        if o.text.has_css_class("placeholder") {
+                            o.text.remove_css_class("placeholder");
+                        }
                     }
-                    o.btn.set_visible(true);
-                    self.status.set_text(&writing(slot, self.st.borrow().options.len()));
+                    if !o.btn.is_visible() {
+                        o.btn.set_visible(true);
+                    }
+                    let label = writing(slot, self.st.borrow().options.len());
+                    if self.status.text() != label {
+                        self.status.set_text(&label);
+                    }
                 }
             }
             Event::Ready { id, slot, text } if id == ai_req => {
@@ -868,7 +1035,7 @@ impl Ui {
                 o.text.remove_css_class("placeholder");
                 o.btn.set_sensitive(true);
                 o.btn.set_visible(true);
-                let selected = {
+                let (selected, busy, total) = {
                     let mut st = self.st.borrow_mut();
                     if let Some(place) = st.options.get_mut(slot) {
                         *place = Some(text);
@@ -877,8 +1044,19 @@ impl Ui {
                     if st.options.get(st.selected).is_none_or(Option::is_none) && slot > st.selected {
                         st.selected = slot;
                     }
-                    st.selected
+                    (st.selected, st.busy, st.options.len())
                 };
+                if busy && slot + 1 < total {
+                    if let Some(next) = self.opts.get(slot + 1) {
+                        if !next.btn.is_visible() {
+                            next.text.set_text("Writing…");
+                            next.text.add_css_class("placeholder");
+                            next.btn.set_sensitive(false);
+                            next.btn.set_visible(true);
+                        }
+                    }
+                    self.status.set_text(&writing(slot + 1, total));
+                }
                 self.select(selected);
             }
             Event::Dropped { id, slot } if id == ai_req => {
@@ -887,6 +1065,7 @@ impl Ui {
                 if let Some(o) = self.opts.get(slot).filter(|_| slot == 0) {
                     o.text.set_text("Thinking…");
                     o.text.add_css_class("placeholder");
+                    o.btn.set_sensitive(false);
                 }
             }
             Event::Done { id } if id == ai_req => {
@@ -928,14 +1107,23 @@ impl Ui {
                 self.retry_btn.set_sensitive(true);
             }
             Event::ModelMissing { id } if id == ai_req => {
-                self.st.borrow_mut().busy = false;
+                let downloading = {
+                    let mut st = self.st.borrow_mut();
+                    st.busy = false;
+                    st.downloading
+                };
                 self.status.set_text("");
-                self.show_message(
-                    "The on-device model isn't installed yet. It's a one-time ~400 MB \
-                     download; after that everything runs locally and offline.",
-                    "placeholder",
-                );
-                self.download_btn.set_visible(!self.st.borrow().downloading);
+                if downloading {
+                    self.show_message("Downloading the on-device model…", "placeholder");
+                    self.download_btn.set_visible(false);
+                } else {
+                    self.show_message(
+                        "The on-device model isn't installed yet. It's a one-time ~400 MB \
+                         download; after that everything runs locally and offline.",
+                        "placeholder",
+                    );
+                    self.download_btn.set_visible(true);
+                }
             }
             _ => {} // stale event from an abandoned request
         }
@@ -966,63 +1154,16 @@ impl Ui {
         }
     }
 
-    /// Rebuilds Proofread's list. Clicking a row ticks or unticks that fix.
-    fn fill_proof_rows(self: &Rc<Self>) {
-        clear(&self.proof_rows);
-        let fixes = self.st.borrow().fixes.clone();
-        for (i, fix) in fixes.iter().enumerate() {
-            let row = fix_row(fix, true);
-            if i > 0 {
-                row.add_css_class("divided");
-            }
-            let w = Rc::downgrade(self);
-            row.connect_clicked(move |row| {
-                let Some(ui) = w.upgrade() else { return };
-                let kept = {
-                    let mut st = ui.st.borrow_mut();
-                    let Some(k) = st.keep.get_mut(i) else { return };
-                    *k = !*k;
-                    *k
-                };
-                set_class(row, "off", !kept);
-                ui.render_proof();
-            });
-            self.proof_rows.append(&row);
-        }
-    }
-
-    /// Shows the proofread text with every ticked fix applied and underlined.
-    fn render_proof(&self) {
-        let st = self.st.borrow();
-        let chars: Vec<char> = st.text.chars().collect();
-        let esc = |s: &str| glib::markup_escape_text(s).to_string();
-        let plain = |from: usize, to: usize| esc(&chars[from..to].iter().collect::<String>());
-        let mut markup = String::new();
-        let mut at = 0;
-        for (fix, keep) in st.fixes.iter().zip(&st.keep) {
-            if !keep || fix.start < at || fix.end > chars.len() {
-                continue;
-            }
-            markup.push_str(&plain(at, fix.start));
-            markup.push_str(&format!("<u>{}</u>", esc(&fix.new)));
-            at = fix.end;
-        }
-        markup.push_str(&plain(at, chars.len()));
-        self.result.set_markup(&markup);
-        for c in ["placeholder", "error"] {
-            self.result.remove_css_class(c);
-        }
-        self.result_box.set_visible(true);
-        self.opt_box.set_visible(false);
-        self.proof_rows.set_visible(!st.fixes.is_empty());
-    }
-
     // --------------------------------------------------------------- actions
 
-    fn copy_and_close(self: &Rc<Self>, text: String) {
+    fn copy_and_close(self: &Rc<Self>, text: String, from_panel: bool) {
         std::thread::spawn(move || desktop::write_clipboard(&text));
-        self.copy_label.set_text("Copied");
-        self.bar_mark.reveal();
+        if from_panel {
+            self.copy2_btn.set_label("Copied");
+        } else {
+            self.copy_label.set_text("Copied");
+            self.bar_mark.reveal();
+        }
         let w = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_millis(450), move || {
             if let Some(ui) = w.upgrade() {
@@ -1084,14 +1225,20 @@ impl Ui {
     }
 
     fn start_download(self: &Rc<Self>) {
+        if self.st.borrow().downloading {
+            return;
+        }
         self.st.borrow_mut().downloading = true;
         self.download_btn.set_visible(false);
-        self.show_message("Downloading the on-device model…", "placeholder");
+        if self.win.is_visible() && self.on_panel() {
+            self.show_message("Downloading the on-device model…", "placeholder");
+        }
         let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
-        let (url, path) = (self.cfg.model_url.clone(), self.cfg.model_path());
+        let (url, path) = (self.cfg.model_url.clone(), self.cfg.download_path());
         let part = download::part_path(&path);
+        let dl_path = path.clone();
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(download::fetch(&url, &path, false));
+            let _ = tx.send_blocking(download::fetch(&url, &dl_path, false));
         });
 
         let w = Rc::downgrade(self);
@@ -1100,24 +1247,35 @@ impl Ui {
             match rx.try_recv() {
                 Ok(res) => {
                     ui.st.borrow_mut().downloading = false;
+                    let on_panel = ui.win.is_visible() && ui.on_panel();
                     match res {
                         Ok(()) => {
-                            ui.status.set_text("Model ready");
-                            if ui.win.is_visible() {
-                                let a = ui.st.borrow().action.unwrap_or(Action::Proofread);
-                                ui.run(a);
+                            config::save_local_model(&path);
+                            *ui.model_path.borrow_mut() = path.clone();
+                            ui.engine.submit(Job::SetModel(path.clone()));
+                            ui.refresh_home_models();
+                            if on_panel {
+                                ui.status.set_text("Model ready");
+                                if let Some(a) = ui.st.borrow().action {
+                                    ui.run(a);
+                                }
                             }
                         }
                         Err(e) => {
-                            ui.show_message(&format!("Download failed: {e}"), "error");
-                            ui.download_btn.set_visible(true);
+                            ui.refresh_home_models();
+                            if on_panel {
+                                ui.show_message(&format!("Download failed: {e}"), "error");
+                                ui.download_btn.set_visible(true);
+                            }
                         }
                     }
                     glib::ControlFlow::Break
                 }
                 Err(_) => {
-                    let mb = std::fs::metadata(&part).map_or(0, |m| m.len()) / 1_000_000;
-                    ui.status.set_text(&format!("{mb} MB"));
+                    if ui.win.is_visible() && ui.on_panel() {
+                        let mb = std::fs::metadata(&part).map_or(0, |m| m.len()) / 1_000_000;
+                        ui.status.set_text(&format!("{mb} MB"));
+                    }
                     glib::ControlFlow::Continue
                 }
             }
@@ -1149,7 +1307,6 @@ impl Ui {
             set_class(&self.result, c, c == class);
         }
         self.result_box.set_visible(true);
-        self.proof_rows.set_visible(false);
         self.opt_box.set_visible(false);
     }
 
@@ -1195,6 +1352,7 @@ impl Ui {
         }
         let Some(a) = desktop::pointer_anchor() else {
             // No pointer position on this compositor: top-centre of the output.
+            self.scroller.set_max_content_height(300);
             win.set_anchor(Edge::Top, true);
             win.set_margin(Edge::Top, 48);
             return;
@@ -1205,7 +1363,10 @@ impl Ui {
         }
         win.set_anchor(Edge::Left, true);
         win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - PANEL_W).max(0)));
-        let above = a.y + GAP + PANEL_H > mh;
+        // Flip above only when space below is insufficient and there is more room above.
+        let above = a.y + GAP + PANEL_H > mh && a.y > mh - a.y;
+        let avail_h = if above { (a.y - GAP).max(160) } else { (mh - a.y - GAP).max(160) };
+        self.scroller.set_max_content_height((avail_h - 160).clamp(120, 300));
         // The fix list opens away from the pointer, so the bar stays where it
         // is: growing the other way would slide the list under the pointer and
         // a click meant for Fix would apply a single fix instead.
@@ -1218,10 +1379,10 @@ impl Ui {
         }
         if above {
             win.set_anchor(Edge::Bottom, true);
-            win.set_margin(Edge::Bottom, (mh - a.y + GAP).max(0));
+            win.set_margin(Edge::Bottom, (mh - a.y + GAP).clamp(0, (mh - 160).max(0)));
         } else {
             win.set_anchor(Edge::Top, true);
-            win.set_margin(Edge::Top, a.y + GAP);
+            win.set_margin(Edge::Top, (a.y + GAP).clamp(0, (mh - 160).max(0)));
         }
     }
 }
@@ -1589,10 +1750,9 @@ const WIPE: [(Rgb, f64); 3] = [(rgb(0x5a, 0x3e, 0x43), 0.0), (rgb(0x9f, 0x64, 0x
 const WIPE_FROM: f64 = 0.0;
 const WIPE_TO: f64 = 125.0;
 
-/// The bare nib, with no tile. Darker copies of it can wipe in ahead of the full colour.
 /// A number in a small disc. A label centres the font's line box, which leaves
-/// digits off-centre with many fonts, so this centres the drawn shape itself
-/// and looks the same whatever font the desktop uses.
+/// digits off-centre with many fonts, so this centres the glyph ink bounds
+/// using the active Pango font description.
 #[derive(Clone)]
 struct Badge {
     area: gtk::DrawingArea,
@@ -1601,7 +1761,6 @@ struct Badge {
 
 impl Badge {
     const SIZE: i32 = 18;
-    const FONT_PX: f64 = 11.0;
 
     fn new(text: &str, classes: &[&str], valign: gtk::Align) -> Self {
         let area = gtk::DrawingArea::builder()
@@ -1615,18 +1774,17 @@ impl Badge {
         let shown = text.clone();
         area.set_draw_func(move |da, cr, w, h| {
             let text = shown.borrow();
-            let family = da.pango_context().font_description().and_then(|d| d.family());
-            let family = family.as_ref().and_then(|f| f.split(',').next()).unwrap_or("sans-serif").trim();
-            cr.select_font_face(family, gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
-            cr.set_font_size(Self::FONT_PX);
-            let Ok(ink) = cr.text_extents(&text) else { return };
+            let layout = da.create_pango_layout(Some(&text));
+            let (ink, _) = layout.extents();
+            let scale = gtk::pango::SCALE as f64;
+            let iw = ink.width() as f64 / scale;
+            let ih = ink.height() as f64 / scale;
+            let ix = ink.x() as f64 / scale;
+            let iy = ink.y() as f64 / scale;
             let c = da.color();
             cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
-            cr.move_to(
-                (w as f64 - ink.width()) / 2.0 - ink.x_bearing(),
-                (h as f64 - ink.height()) / 2.0 - ink.y_bearing(),
-            );
-            let _ = cr.show_text(&text);
+            cr.move_to((w as f64 - iw) / 2.0 - ix, (h as f64 - ih) / 2.0 - iy);
+            crate::fonts::show_layout(cr, &layout);
         });
         Self { area, text }
     }

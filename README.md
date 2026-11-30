@@ -24,16 +24,16 @@ Select text in any app and a small popup appears next to the pointer.
 <table>
   <tr><td><b>Copy</b></td><td>Copies the selection.</td></tr>
   <tr><td><b>Fix <em>n</em></b></td><td>Shown only when there are problems. Applies spelling and grammar fixes instantly with <a href="https://github.com/Automattic/harper">Harper</a> (pure Rust, no model). Point at it to see each fix ("shiped → shipped") and click one to apply only that.</td></tr>
-  <tr><td><b>The&nbsp;nib</b></td><td>Opens Writing Tools, with four actions: Proofread, Rewrite, Casual and Professional.</td></tr>
+  <tr><td><b>The&nbsp;nib</b></td><td>Opens Writing Tools, with four actions: Rewrite, Rephrase, Casual and Professional.</td></tr>
   <tr><td><b>Replace</b></td><td>Pastes the result over your selection, then restores your clipboard.</td></tr>
 </table>
 
 Inside Writing Tools:
 
-- **Proofread** is instant (Harper) and lists every change with a tick, so you can keep your own
-  wording for any of them.
-- **Rewrite**, **Casual** and **Professional** run on a local LLM (llama.cpp, embedded). A short
-  sentence gets up to three different options to pick from. A paragraph, or anything over 25 words,
+- **Proofread / Fix** is instant (Harper) and lists every change in the popup so you can apply all
+  or pick individual fixes.
+- **Rewrite**, **Rephrase**, **Casual** and **Professional** run on a local LLM (llama.cpp, embedded). A short
+  sentence gets up to two different options to pick from. A paragraph, or anything over 25 words,
   gets one rewrite, so it arrives quickly.
 - A paragraph that was wrapped over several lines is put back together before it is rewritten.
   List items and short lines stay on their own lines.
@@ -57,11 +57,11 @@ one-time model download.
 ## Footprint
 
 <table>
-  <tr><td><b>Binary</b></td><td>one executable, llama.cpp statically linked</td></tr>
-  <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB (configurable; any GGUF chat model works)</td></tr>
+  <tr><td><b>Binary</b></td><td>one executable, llama.cpp and DM Sans fonts statically bundled</td></tr>
+  <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB by default (switchable in Settings to any local or Ollama GGUF chat model)</td></tr>
   <tr><td><b>Idle</b></td><td>no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded</td></tr>
   <tr><td><b>RAM</b></td><td>model (about 450 MB more) loads when Writing Tools opens and <b>unloads after 2 idle minutes</b></td></tr>
-  <tr><td><b>CPU</b></td><td>inference uses about one thread per physical core (2 to 4), no OpenMP spin-waiting</td></tr>
+  <tr><td><b>CPU</b></td><td>auto-tunes 2 to 4 threads (leaving headroom on dual-core CPUs) and only auto-offloads to discrete GPUs</td></tr>
 </table>
 
 ## Install
@@ -107,7 +107,7 @@ bindd = SUPER ALT, W, Writing tools, exec, nibrift write
 ```
 
 Configuration: see `dist/config.example.toml` and copy it to `~/.config/nibrift/config.toml`.
-`options` (1 to 3, also in the app window) sets how many rewrites a short sentence gets; fewer is faster.
+`options` (1 or 2, also in the app window) sets how many rewrites a short sentence gets; fewer is faster.
 Set `trigger = "hotkey"` if you'd rather the popup never appear on its own.
 
 ## Desktop support
