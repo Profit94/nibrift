@@ -136,7 +136,7 @@ const LONG_WORDS: usize = 25;
 /// A line at least this long that doesn't end a sentence was wrapped.
 const WRAP_MIN: usize = 40;
 /// Minimum interval between streamed UI partial updates for smooth rendering.
-const STREAM_INTERVAL: Duration = Duration::from_millis(25);
+const STREAM_INTERVAL: Duration = Duration::from_millis(45);
 
 pub enum Job {
     Check { id: u64, text: String },
@@ -363,15 +363,18 @@ fn worker(
                             if !is_current() {
                                 return false;
                             }
+                            let unclosed_think = so_far.contains("<think>") && !so_far.contains("</think>");
                             let cur = tidy_fragment(&clean(so_far, line), line);
                             // Not worth finishing: it would only be dropped at the end.
                             let said = words(&cur);
-                            if said.len() > limit || (cur.contains("```") && !line.contains("```")) || tracks(&said, &known) {
+                            if !unclosed_think
+                                && (said.len() > limit || (cur.contains("```") && !line.contains("```")) || tracks(&said, &known))
+                            {
                                 copying = true;
                                 return false;
                             }
                             // Only slot 0 streams live text in the UI; throttle to avoid layout/repaint storms.
-                            if slot == 0 && last_emit.elapsed() >= STREAM_INTERVAL {
+                            if slot == 0 && !unclosed_think && last_emit.elapsed() >= STREAM_INTERVAL {
                                 last_emit = Instant::now();
                                 let text = if i == 0 { cur } else { format!("{before}\n{cur}") };
                                 send(Event::Partial { id, slot, text });
@@ -496,7 +499,13 @@ pub fn tidy_fragment(cleaned: &str, original: &str) -> String {
 /// Tidies model output and restores the original's surrounding whitespace,
 /// so a replaced selection keeps its trailing newline or leading indent.
 pub fn clean(raw: &str, original: &str) -> String {
-    let mut s = raw;
+    let normalized;
+    let mut s = if raw.contains('\r') {
+        normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        raw
+    };
     if let Some(end) = s.find("</think>") {
         s = &s[end + 8..];
     }
@@ -721,6 +730,7 @@ mod tests {
     #[test]
     fn strips_stray_brackets() {
         assert_eq!(clean("<< Fine by me. >>", "fine by me"), "Fine by me.");
+        assert_eq!(clean("<think>internal</think>\r\nFine by me.\r\n", "fine"), "Fine by me.");
     }
 
     #[test]

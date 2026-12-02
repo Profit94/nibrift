@@ -1,14 +1,14 @@
-//! Registers the bundled DM Sans fonts with Fontconfig so Nibrift renders with
+//! Registers the bundled Manrope fonts with Fontconfig so Nibrift renders with
 //! a consistent, self-contained typeface without relying on installed fonts.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const FONTS: &[(&str, &[u8])] = &[
-    ("DMSans-Regular.ttf", include_bytes!("../dist/fonts/DMSans-Regular.ttf")),
-    ("DMSans-Medium.ttf", include_bytes!("../dist/fonts/DMSans-Medium.ttf")),
-    ("DMSans-SemiBold.ttf", include_bytes!("../dist/fonts/DMSans-SemiBold.ttf")),
-    ("DMSans-Bold.ttf", include_bytes!("../dist/fonts/DMSans-Bold.ttf")),
+    ("Manrope-Regular.ttf", include_bytes!("../dist/fonts/Manrope-Regular.ttf")),
+    ("Manrope-Medium.ttf", include_bytes!("../dist/fonts/Manrope-Medium.ttf")),
+    ("Manrope-SemiBold.ttf", include_bytes!("../dist/fonts/Manrope-SemiBold.ttf")),
+    ("Manrope-Bold.ttf", include_bytes!("../dist/fonts/Manrope-Bold.ttf")),
 ];
 
 #[cfg(target_os = "linux")]
@@ -109,7 +109,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nibrift-fonts-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let stale = dir.join("PlusJakartaSans[wght].ttf");
+        let stale = dir.join("DMSans-Regular.ttf");
         fs::write(&stale, b"stale").unwrap();
 
         let paths = sync_fonts_to_dir(&dir);

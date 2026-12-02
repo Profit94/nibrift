@@ -45,7 +45,9 @@ struct State {
     /// `nibrift fix`: apply Harper's fixes in place as soon as the check returns.
     fix_in_place: bool,
     suppress_until: Option<Instant>,
+    hide_after_busy: bool,
     hide_timer: Option<glib::SourceId>,
+    copy_close_timer: Option<glib::SourceId>,
     debounce: Option<glib::SourceId>,
 }
 
@@ -67,6 +69,8 @@ pub struct Ui {
     extra_models: RefCell<Vec<PathBuf>>,
     home: RefCell<Option<gtk::ApplicationWindow>>,
     home_model_rows: RefCell<Option<gtk::Box>>,
+    home_dl_label: RefCell<Option<gtk::Label>>,
+    home_dl_error: RefCell<Option<String>>,
     engine: Engine,
     win: gtk::ApplicationWindow,
     scroller: gtk::ScrolledWindow,
@@ -293,6 +297,8 @@ impl Ui {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(300)
+            .margin_top(12)
+            .margin_bottom(12)
             .child(&content)
             .build();
 
@@ -361,6 +367,8 @@ impl Ui {
             extra_models,
             home: RefCell::new(None),
             home_model_rows: RefCell::new(None),
+            home_dl_label: RefCell::new(None),
+            home_dl_error: RefCell::new(None),
             cfg,
             engine,
             win,
@@ -418,7 +426,11 @@ impl Ui {
             if let Some(a) = action {
                 glib::idle_add_local_once({
                     let ui = ui.clone();
-                    move || ui.run(a)
+                    move || {
+                        if ui.win.is_visible() && ui.on_panel() {
+                            ui.run(a);
+                        }
+                    }
                 });
             }
         }));
@@ -451,13 +463,13 @@ impl Ui {
             });
         }
 
-        // Pointing at Fix lists what it would change; moving onto Copy hides it.
+        // Pointing at Fix lists what it would change; moving onto Copy or AI hides it.
         let over_fix = gtk::EventControllerMotion::new();
         let w = Rc::downgrade(&ui);
         over_fix.connect_enter(move |_, _, _| {
             if let Some(ui) = w.upgrade() {
                 let any = !ui.st.borrow().bar_fixes.is_empty();
-                ui.fix_card.set_visible(any && !ui.on_panel());
+                ui.fix_card.set_visible(any && ui.win.is_visible() && !ui.on_panel());
             }
         });
         ui.fix_btn.add_controller(over_fix);
@@ -469,12 +481,24 @@ impl Ui {
             }
         });
         copy_btn.add_controller(over_copy);
+        let over_ai = gtk::EventControllerMotion::new();
+        let w = Rc::downgrade(&ui);
+        over_ai.connect_enter(move |_, _, _| {
+            if let Some(ui) = w.upgrade() {
+                ui.fix_card.set_visible(false);
+            }
+        });
+        ai_btn.add_controller(over_ai);
 
         let motion = gtk::EventControllerMotion::new();
         let w = Rc::downgrade(&ui);
         motion.connect_enter(move |_, _, _| {
             if let Some(ui) = w.upgrade() {
-                ui.st.borrow_mut().hovered = true;
+                {
+                    let mut st = ui.st.borrow_mut();
+                    st.hovered = true;
+                    st.hide_after_busy = false;
+                }
                 ui.cancel_hide();
             }
         });
@@ -539,6 +563,9 @@ impl Ui {
             }
             return;
         }
+        if self.win.is_visible() && self.on_panel() && self.st.borrow().text == text {
+            return;
+        }
         let w = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(Duration::from_millis(self.cfg.debounce_ms), move || {
             if let Some(ui) = w.upgrade() {
@@ -557,6 +584,9 @@ impl Ui {
             return;
         };
         if cmd == "fix" {
+            if self.win.is_visible() {
+                self.hide();
+            }
             let id = self.engine.next_id();
             let window = desktop::active_window();
             {
@@ -572,7 +602,6 @@ impl Ui {
         }
         if cmd == "write" {
             self.present_for(text, true, true);
-            self.open_panel();
         } else {
             self.present_for(text, true, false);
         }
@@ -587,6 +616,8 @@ impl Ui {
         if !forced && window.as_ref().is_some_and(|w| self.cfg.is_ignored(&w.class)) {
             return;
         }
+        self.cancel_hide();
+        self.cancel_copy_close();
         // A fresh request id abandons any generation still in flight.
         let id = self.engine.next_id();
         {
@@ -598,6 +629,7 @@ impl Ui {
             st.action = None;
             st.busy = false;
             st.hovered = false;
+            st.hide_after_busy = false;
             st.check_req = id;
             st.fix_in_place = false;
             st.terminal = window.as_ref().is_some_and(|w| self.cfg.is_terminal(&w.class));
@@ -607,19 +639,25 @@ impl Ui {
         self.fix_card.set_visible(false);
         self.copy_label.set_text("Copy");
         self.copy2_btn.set_label("Copy");
-        if !panel_only {
+        if panel_only {
+            self.stack.set_visible_child_name("panel");
+            self.run(Action::Rewrite);
+            self.st.borrow_mut().hide_after_busy = true;
+            self.place();
+            self.win.set_visible(true);
+        } else {
             self.bar_mark.reveal();
             self.stack.set_visible_child_name("bar");
-        }
-        self.place();
-        self.win.set_visible(true);
-        if !panel_only {
+            self.place();
+            self.win.set_visible(true);
             self.engine.submit(Job::Check { id, text });
             self.arm_hide(self.cfg.hide_after_ms);
         }
     }
 
     fn open_panel(self: &Rc<Self>) {
+        self.cancel_copy_close();
+        self.st.borrow_mut().hide_after_busy = false;
         self.fix_card.set_visible(false);
         self.copy2_btn.set_label("Copy");
         self.stack.set_visible_child_name("panel");
@@ -644,10 +682,10 @@ impl Ui {
         }
         self.download_btn.set_visible(false);
         self.set_actions_sensitive(false);
-        for (slot, o) in self.opts.iter().enumerate() {
+        for o in &self.opts {
             o.btn.set_visible(false);
             o.btn.set_sensitive(true);
-            set_class(&o.btn, "selected", slot == 0);
+            o.btn.remove_css_class("selected");
         }
         self.result_box.set_visible(false);
         self.opt_box.set_visible(true);
@@ -906,6 +944,7 @@ impl Ui {
 
         if found.is_empty() {
             let downloading = self.st.borrow().downloading;
+            let dl_err = self.home_dl_error.borrow().clone();
             let dl_btn = gtk::Button::builder()
                 .label(if downloading { "Downloading…" } else { "Download" })
                 .css_classes(["q", "soft"])
@@ -920,12 +959,24 @@ impl Ui {
                     ui.refresh_home_models();
                 }
             });
+            let empty_msg = if downloading {
+                "Downloading model…".to_string()
+            } else if let Some(err) = dl_err.as_deref() {
+                err.to_string()
+            } else {
+                "No local model installed".to_string()
+            };
             let empty_text = gtk::Label::builder()
-                .label("No local model installed")
+                .label(&empty_msg)
                 .xalign(0.0)
                 .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["status"])
                 .build();
+            if !downloading && dl_err.is_some() {
+                empty_text.set_tooltip_text(dl_err.as_deref());
+            }
+            *self.home_dl_label.borrow_mut() = Some(empty_text.clone());
             let row = hbox(12);
             row.add_css_class("home-row");
             row.append(&empty_text);
@@ -933,6 +984,7 @@ impl Ui {
             list.append(&row);
             return;
         }
+        *self.home_dl_label.borrow_mut() = None;
 
         for (i, m) in found.iter().enumerate() {
             let active = models::same_path(&m.path, &current);
@@ -969,6 +1021,9 @@ impl Ui {
             let w = Rc::downgrade(self);
             btn.connect_clicked(move |_| {
                 let Some(ui) = w.upgrade() else { return };
+                if models::same_path(&path, &ui.model_path.borrow()) {
+                    return;
+                }
                 *ui.model_path.borrow_mut() = path.clone();
                 config::save_local_model(&path);
                 ui.engine.submit(Job::SetModel(path.clone()));
@@ -1090,11 +1145,15 @@ impl Ui {
                     Some(slot) if !selected_ready => self.select(slot),
                     Some(_) => {}
                 }
+                self.maybe_arm_hide_after_busy();
             }
             Event::Error { id, msg } if id == ai_req => {
                 let any = {
                     let mut st = self.st.borrow_mut();
                     st.busy = false;
+                    for (o, text) in self.opts.iter().zip(&st.options) {
+                        o.btn.set_visible(text.is_some());
+                    }
                     st.options.iter().any(Option::is_some)
                 };
                 // Keep the options that did arrive; say what stopped the rest.
@@ -1105,6 +1164,7 @@ impl Ui {
                     self.show_message(&msg, "error");
                 }
                 self.retry_btn.set_sensitive(true);
+                self.maybe_arm_hide_after_busy();
             }
             Event::ModelMissing { id } if id == ai_req => {
                 let downloading = {
@@ -1116,6 +1176,7 @@ impl Ui {
                 if downloading {
                     self.show_message("Downloading the on-device model…", "placeholder");
                     self.download_btn.set_visible(false);
+                    self.retry_btn.set_sensitive(false);
                 } else {
                     self.show_message(
                         "The on-device model isn't installed yet. It's a one-time ~400 MB \
@@ -1123,7 +1184,9 @@ impl Ui {
                         "placeholder",
                     );
                     self.download_btn.set_visible(true);
+                    self.retry_btn.set_sensitive(true);
                 }
+                self.maybe_arm_hide_after_busy();
             }
             _ => {} // stale event from an abandoned request
         }
@@ -1157,6 +1220,7 @@ impl Ui {
     // --------------------------------------------------------------- actions
 
     fn copy_and_close(self: &Rc<Self>, text: String, from_panel: bool) {
+        self.cancel_copy_close();
         std::thread::spawn(move || desktop::write_clipboard(&text));
         if from_panel {
             self.copy2_btn.set_label("Copied");
@@ -1165,16 +1229,19 @@ impl Ui {
             self.bar_mark.reveal();
         }
         let w = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(450), move || {
+        let id = glib::timeout_add_local_once(Duration::from_millis(450), move || {
             if let Some(ui) = w.upgrade() {
+                ui.st.borrow_mut().copy_close_timer = None;
                 ui.hide();
             }
         });
+        self.st.borrow_mut().copy_close_timer = Some(id);
     }
 
     /// Puts `text` on the clipboard and pastes it over the selection in the
     /// focused app, then restores whatever was on the clipboard before.
     fn replace(self: &Rc<Self>, text: String) {
+        self.cancel_copy_close();
         let (terminal, original, target) = {
             let mut st = self.st.borrow_mut();
             st.suppress_until = Some(Instant::now() + Duration::from_millis(1500));
@@ -1228,8 +1295,10 @@ impl Ui {
         if self.st.borrow().downloading {
             return;
         }
+        *self.home_dl_error.borrow_mut() = None;
         self.st.borrow_mut().downloading = true;
         self.download_btn.set_visible(false);
+        self.retry_btn.set_sensitive(false);
         if self.win.is_visible() && self.on_panel() {
             self.show_message("Downloading the on-device model…", "placeholder");
         }
@@ -1250,6 +1319,7 @@ impl Ui {
                     let on_panel = ui.win.is_visible() && ui.on_panel();
                     match res {
                         Ok(()) => {
+                            *ui.home_dl_error.borrow_mut() = None;
                             config::save_local_model(&path);
                             *ui.model_path.borrow_mut() = path.clone();
                             ui.engine.submit(Job::SetModel(path.clone()));
@@ -1262,19 +1332,27 @@ impl Ui {
                             }
                         }
                         Err(e) => {
+                            *ui.home_dl_error.borrow_mut() = Some(format!("Download failed: {e}"));
                             ui.refresh_home_models();
                             if on_panel {
                                 ui.show_message(&format!("Download failed: {e}"), "error");
                                 ui.download_btn.set_visible(true);
+                                ui.retry_btn.set_sensitive(true);
                             }
                         }
                     }
+                    ui.maybe_arm_hide_after_busy();
                     glib::ControlFlow::Break
                 }
                 Err(_) => {
+                    let mb = std::fs::metadata(&part).map_or(0, |m| m.len()) / 1_000_000;
                     if ui.win.is_visible() && ui.on_panel() {
-                        let mb = std::fs::metadata(&part).map_or(0, |m| m.len()) / 1_000_000;
                         ui.status.set_text(&format!("{mb} MB"));
+                    }
+                    if let Some(lbl) = ui.home_dl_label.borrow().as_ref() {
+                        if mb > 0 {
+                            lbl.set_text(&format!("Downloading… {mb} MB"));
+                        }
                     }
                     glib::ControlFlow::Continue
                 }
@@ -1284,11 +1362,13 @@ impl Ui {
 
     pub fn hide(self: &Rc<Self>) {
         self.cancel_hide();
+        self.cancel_copy_close();
         self.engine.next_id(); // stop any running generation
         {
             let mut st = self.st.borrow_mut();
             st.busy = false;
             st.ai_req = 0;
+            st.hide_after_busy = false;
         }
         self.fix_card.set_visible(false);
         self.win.set_visible(false);
@@ -1322,6 +1402,12 @@ impl Ui {
         }
     }
 
+    fn cancel_copy_close(&self) {
+        if let Some(id) = self.st.borrow_mut().copy_close_timer.take() {
+            id.remove();
+        }
+    }
+
     fn arm_hide(self: &Rc<Self>, ms: u64) {
         self.cancel_hide();
         let w = Rc::downgrade(self);
@@ -1330,13 +1416,33 @@ impl Ui {
             let keep = {
                 let mut st = ui.st.borrow_mut();
                 st.hide_timer = None;
-                st.hovered || st.busy || st.downloading
+                let keep = st.hovered || st.busy || st.downloading;
+                if keep && !st.hovered {
+                    st.hide_after_busy = true;
+                }
+                keep
             };
             if !keep {
                 ui.hide();
             }
         });
         self.st.borrow_mut().hide_timer = Some(id);
+    }
+
+    fn maybe_arm_hide_after_busy(self: &Rc<Self>) {
+        let should_arm = {
+            let mut st = self.st.borrow_mut();
+            if st.hide_after_busy && !st.hovered && !st.busy && !st.downloading {
+                st.hide_after_busy = false;
+                true
+            } else {
+                false
+            }
+        };
+        if should_arm && self.win.is_visible() {
+            let ms = if self.on_panel() { 8000 } else { self.cfg.hide_after_ms };
+            self.arm_hide(ms);
+        }
     }
 
     /// Positions the popup just below the pointer (or above it near the

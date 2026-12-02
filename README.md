@@ -57,7 +57,7 @@ one-time model download.
 ## Footprint
 
 <table>
-  <tr><td><b>Binary</b></td><td>one executable, llama.cpp and DM Sans fonts statically bundled</td></tr>
+  <tr><td><b>Binary</b></td><td>one executable, llama.cpp and Manrope fonts statically bundled</td></tr>
   <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB by default (switchable in Settings to any local or Ollama GGUF chat model)</td></tr>
   <tr><td><b>Idle</b></td><td>no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded</td></tr>
   <tr><td><b>RAM</b></td><td>model (about 450 MB more) loads when Writing Tools opens and <b>unloads after 2 idle minutes</b></td></tr>

@@ -70,7 +70,7 @@ impl Default for Config {
             ]
             .map(String::from)
             .to_vec(),
-            ignore_apps: ["org.keepassxc.KeePassXC", "1Password", "Bitwarden", "nibrift"]
+            ignore_apps: ["org.keepassxc.KeePassXC", "1Password", "Bitwarden", "nibrift", "io.github.nibrift.Nibrift"]
                 .map(String::from)
                 .to_vec(),
         }
