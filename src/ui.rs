@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Largest popup size, used to keep it on screen.
-const PANEL_W: i32 = 372;
+const PANEL_W: i32 = 412;
 const PANEL_H: i32 = 460;
 /// Gap between the pointer and the popup, so it never appears under the pointer.
 const GAP: i32 = 14;
@@ -53,6 +53,7 @@ struct State {
 
 /// One rewrite in the list of options.
 struct OptRow {
+    number: gtk::DrawingArea,
     btn: gtk::Button,
     text: gtk::Label,
 }
@@ -74,12 +75,11 @@ pub struct Ui {
     engine: Engine,
     win: gtk::ApplicationWindow,
     scroller: gtk::ScrolledWindow,
+    panel: gtk::Box,
     layer: bool,
     stack: gtk::Stack,
     copy_label: gtk::Label,
-    bar_mark: NibMark,
     fix_btn: gtk::Button,
-    fix_count: Badge,
     fix_card: gtk::Box,
     fix_rows: gtk::Box,
     fix_all: gtk::Button,
@@ -89,6 +89,7 @@ pub struct Ui {
     opt_box: gtk::Box,
     opts: Vec<OptRow>,
     status: gtk::Label,
+    header_mark: gtk::Stack,
     replace_btn: gtk::Button,
     retry_btn: gtk::Button,
     copy2_btn: gtk::Button,
@@ -99,6 +100,7 @@ pub struct Ui {
 impl Ui {
     pub fn new(app: &gtk::Application, cfg: Config) -> Rc<Self> {
         load_css();
+        gtk::Window::set_default_icon_name("nibrift");
         let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
         let engine = Engine::spawn(&cfg, ev_tx);
 
@@ -109,6 +111,9 @@ impl Ui {
             .decorated(false)
             .css_classes(["nibrift"])
             .build();
+        if let Some(font_map) = win.pango_context().font_map() {
+            crate::fonts::register(&font_map);
+        }
         let layer = gtk4_layer_shell::is_supported();
         if layer {
             win.init_layer_shell();
@@ -120,15 +125,11 @@ impl Ui {
 
         // ---------- compact bar
         let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
-        copy_btn.set_tooltip_text(Some("Copy selection"));
-        let fix_count = Badge::new("", &["badge", "count"], gtk::Align::Center);
-        let fix_inner = hbox(6);
-        fix_inner.append(&gtk::Label::new(Some("Fix")));
-        fix_inner.append(&fix_count.area);
-        let fix_btn = gtk::Button::builder().child(&fix_inner).css_classes(["q", "fix"]).visible(false).build();
-        let bar_mark = NibMark::new(16);
-        let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "soft"]).build();
-        ai_btn.set_tooltip_text(Some("Writing Tools"));
+        copy_btn.update_property(&[gtk::accessible::Property::Label("Copy selection")]);
+        let fix_btn = gtk::Button::builder().label("Fix").css_classes(["q", "fix"]).visible(false).build();
+        let bar_mark = SilverCutMark::new(17);
+        let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "mark-button"]).build();
+        ai_btn.update_property(&[gtk::accessible::Property::Label("Writing Tools")]);
         let bar = hbox(2);
         bar.add_css_class("card");
         bar.add_css_class("bar");
@@ -145,8 +146,9 @@ impl Ui {
             .child(&fix_rows)
             .build();
         let fix_hint = gtk::Label::builder()
-            .label("Click one to fix only that")
+            .label("Click a fix to apply it")
             .css_classes(["status"])
+            .wrap(true)
             .hexpand(true)
             .xalign(0.0)
             .build();
@@ -167,15 +169,16 @@ impl Ui {
         fix_card.append(&fix_foot);
 
         // ---------- expanded panel
-        let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
         let close_btn = gtk::Button::builder()
             .child(&doodle(Glyph::Close, 13))
             .css_classes(["q", "icon", "soft", "round"])
             .valign(gtk::Align::Center)
-            .tooltip_text("Close")
             .build();
+        close_btn.update_property(&[gtk::accessible::Property::Label("Close")]);
         let header = gtk::CenterBox::builder().css_classes(["head"]).build();
-        header.set_start_widget(Some(&NibMark::new(16).area));
+        let header_mark = generation_mark();
+        let title = gtk::Label::builder().label("Writing Tools").css_classes(["title"]).build();
+        header.set_start_widget(Some(&header_mark));
         header.set_center_widget(Some(&title));
         header.set_end_widget(Some(&close_btn));
         // The header's grab cursor is for dragging; the button is just clicked.
@@ -235,7 +238,8 @@ impl Ui {
         let chips: Vec<_> = Action::PANEL
             .iter()
             .map(|&a| {
-                let b = gtk::Button::builder().label(a.label()).css_classes(["chip"]).build();
+                let label = gtk::Label::builder().label(a.label()).ellipsize(gtk::pango::EllipsizeMode::End).build();
+                let b = gtk::Button::builder().child(&label).css_classes(["chip"]).build();
                 chip_row.append(&b);
                 (a, b)
             })
@@ -261,9 +265,9 @@ impl Ui {
         opt_box.set_visible(false);
         let opts: Vec<OptRow> = (0..MAX_OPTIONS)
             .map(|i| {
-                let badge = Badge::new(&(i + 1).to_string(), &["badge"], gtk::Align::Start);
+                let badge = option_badge(i + 1);
                 // Lines the number up with the first line of the text beside it.
-                badge.area.set_margin_top(3);
+                badge.set_margin_top(2);
                 let text = gtk::Label::builder()
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
@@ -273,22 +277,21 @@ impl Ui {
                     .valign(gtk::Align::Start)
                     .css_classes(["result"])
                     .build();
-                let row = hbox(10);
-                row.append(&badge.area);
+                let row = hbox(8);
+                row.append(&badge);
                 row.append(&text);
                 let btn = gtk::Button::builder().child(&row).css_classes(["row", "opt"]).visible(false).build();
                 if i > 0 {
                     btn.add_css_class("divided");
                 }
                 opt_box.append(&btn);
-                OptRow { btn, text }
+                OptRow { number: badge, btn, text }
             })
             .collect();
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(8)
-            .css_classes(["content"])
             .build();
         content.append(&result_box);
         content.append(&opt_box);
@@ -297,8 +300,6 @@ impl Ui {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(300)
-            .margin_top(12)
-            .margin_bottom(12)
             .child(&content)
             .build();
 
@@ -315,10 +316,10 @@ impl Ui {
             .visible(false)
             .build();
         let retry_btn = gtk::Button::builder()
-            .child(&doodle(Glyph::Retry, 14))
+            .icon_name("view-refresh-symbolic")
             .css_classes(["q", "icon", "soft"])
-            .tooltip_text("Write new options")
             .build();
+        retry_btn.update_property(&[gtk::accessible::Property::Label("Write new options")]);
         let copy2_btn = gtk::Button::builder().label("Copy").css_classes(["q", "soft"]).build();
         let replace_btn = gtk::Button::builder().label("Replace").css_classes(["q", "primary"]).build();
         let footer = hbox(6);
@@ -336,7 +337,13 @@ impl Ui {
             .build();
         panel.append(&header);
         panel.append(&tabs);
-        panel.append(&scroller);
+        // Clip the viewport, not just the long row inside it, at the footer edge.
+        let viewport = gtk::Box::builder().overflow(gtk::Overflow::Hidden)
+            .css_classes(["result-viewport"]).margin_start(12).margin_end(12)
+            .margin_top(10).margin_bottom(10).build();
+        scroller.set_hexpand(true);
+        viewport.append(&scroller);
+        panel.append(&viewport);
         panel.append(&footer);
 
         let stack = gtk::Stack::builder()
@@ -373,12 +380,11 @@ impl Ui {
             engine,
             win,
             scroller,
+            panel,
             layer,
             stack,
             copy_label,
-            bar_mark,
             fix_btn,
-            fix_count,
             fix_card,
             fix_rows,
             fix_all,
@@ -388,6 +394,7 @@ impl Ui {
             opt_box,
             opts,
             status,
+            header_mark,
             replace_btn,
             retry_btn,
             copy2_btn,
@@ -419,7 +426,22 @@ impl Ui {
         };
         ui.fix_btn.connect_clicked(on(fix_everything));
         ui.fix_all.connect_clicked(on(fix_everything));
-        ai_btn.connect_clicked(on(|ui| ui.open_panel()));
+        let w = Rc::downgrade(&ui);
+        ai_btn.connect_clicked(move |_| {
+            let Some(ui) = w.upgrade() else { return };
+            ui.cancel_hide();
+            ui.cancel_copy_close();
+            let selection = ui.st.borrow().check_req;
+            let w = w.clone();
+            bar_mark.shine(move || {
+                if let Some(ui) = w.upgrade() {
+                    let current = ui.st.borrow();
+                    let open = current.check_req == selection && current.copy_close_timer.is_none();
+                    drop(current);
+                    if open && ui.win.is_visible() && !ui.on_panel() { ui.open_panel(); }
+                }
+            });
+        });
         close_btn.connect_clicked(on(|ui| ui.hide()));
         ui.retry_btn.connect_clicked(on(|ui| {
             let action = ui.st.borrow().action;
@@ -631,10 +653,12 @@ impl Ui {
             st.hovered = false;
             st.hide_after_busy = false;
             st.check_req = id;
+            st.ai_req = 0;
             st.fix_in_place = false;
             st.terminal = window.as_ref().is_some_and(|w| self.cfg.is_terminal(&w.class));
             st.target = window.map(|w| w.address).filter(|a| !a.is_empty());
         }
+        self.header_mark.set_visible_child_name("idle");
         self.fix_btn.set_visible(false);
         self.fix_card.set_visible(false);
         self.copy_label.set_text("Copy");
@@ -646,7 +670,6 @@ impl Ui {
             self.place();
             self.win.set_visible(true);
         } else {
-            self.bar_mark.reveal();
             self.stack.set_visible_child_name("bar");
             self.place();
             self.win.set_visible(true);
@@ -682,7 +705,10 @@ impl Ui {
         }
         self.download_btn.set_visible(false);
         self.set_actions_sensitive(false);
+        self.scroller.vadjustment().set_value(0.0);
         for o in &self.opts {
+            // A lone result needs no option number or hanging indent.
+            o.number.set_visible(n > 1);
             o.btn.set_visible(false);
             o.btn.set_sensitive(true);
             o.btn.remove_css_class("selected");
@@ -690,8 +716,8 @@ impl Ui {
         self.result_box.set_visible(false);
         self.opt_box.set_visible(true);
         let first = &self.opts[0];
-        first.text.set_text("Thinking…");
-        first.text.add_css_class("placeholder");
+        first.text.set_text("");
+        self.header_mark.set_visible_child_name("busy");
         first.btn.set_sensitive(false);
         first.btn.set_visible(true);
         self.status.set_text(&writing(0, n));
@@ -733,29 +759,31 @@ impl Ui {
 
     fn build_home(self: &Rc<Self>) -> gtk::ApplicationWindow {
         let app = self.win.application().expect("popup belongs to the application");
+        let monitor = self.win.surface().and_then(|s| s.display().monitor_at_surface(&s))
+            .or_else(|| gdk::Display::default()?.monitors().item(0)?.downcast::<gdk::Monitor>().ok());
+        let geometry = monitor.map(|m| m.geometry());
         let window = gtk::ApplicationWindow::builder()
             .application(&app)
             .title("Nibrift")
-            .default_width(372)
-            .resizable(false)
+            .default_width(geometry.map_or(404, |g| (g.width() - 24).clamp(1, 404)))
+            .resizable(true)
             .hide_on_close(true) // closing the window must not stop the service
             .css_classes(["nibrift-app"])
             .build();
 
-        let close = gtk::Button::builder()
-            .child(&doodle(Glyph::Close, 13))
-            .css_classes(["q", "icon", "soft", "round"])
+        let heading = gtk::Label::builder()
+            .label("Nibrift")
+            .css_classes(["settings-wordmark"])
+            .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
-            .tooltip_text("Close")
+            .can_target(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        let name = gtk::Label::builder().label("Nibrift").css_classes(["home-title"]).build();
-        let heading = hbox(8);
-        heading.append(&NibMark::new(16).area);
-        heading.append(&name);
-        // A real header bar, so the window can be dragged on any desktop. The close
-        // button is ours because tiling setups often configure no window buttons.
-        let header = gtk::HeaderBar::builder().show_title_buttons(false).title_widget(&heading).build();
-        header.pack_end(&close);
+        // Keep a draggable title area; Escape hides Settings without quitting.
+        let header = gtk::WindowHandle::builder()
+            .child(&heading)
+            .css_classes(["settings-title"])
+            .build();
         window.set_titlebar(Some(&header));
 
         let toggle = gtk::Switch::builder()
@@ -806,11 +834,11 @@ impl Ui {
             .css_classes(["group-label"])
             .build();
         let add_btn = gtk::Button::builder()
-            .label("Add…")
+            .icon_name("list-add-symbolic")
             .css_classes(["q", "soft", "compact"])
             .valign(gtk::Align::Center)
-            .tooltip_text("Add a local GGUF model file")
             .build();
+        add_btn.update_property(&[gtk::accessible::Property::Label("Add a local GGUF model file")]);
         let w = Rc::downgrade(self);
         let win_ref = window.downgrade();
         add_btn.connect_clicked(move |_| {
@@ -892,7 +920,7 @@ impl Ui {
         let a = app.clone();
         quit.connect_clicked(move |_| a.quit());
         let hint = gtk::Label::builder()
-            .label("Select text in any app to use it.")
+            .label("Esc to hide settings.")
             .xalign(0.0)
             .hexpand(true)
             .css_classes(["status"])
@@ -907,18 +935,15 @@ impl Ui {
             .spacing(16)
             .css_classes(["home"])
             .build();
-        body.append(&home_group("Popup", &[home_row("Show popup on selection", &toggle)]));
-        body.append(&home_group("Writing", &[home_row("Options per rewrite", &counts)]));
+        body.append(&home_group("Popup", &[home_row("Show selection popup", "Open writing tools when you select text.", &toggle)]));
+        body.append(&home_group("Writing", &[home_row("Rewrite options", "Choose how many alternatives to generate.", &counts)]));
         body.append(&model_group);
         body.append(&footer);
-        window.set_child(Some(&body));
+        let viewport = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never)
+            .max_content_height(geometry.map_or(600, |g| (g.height() - 100).max(1)))
+            .propagate_natural_height(true).child(&body).build();
+        window.set_child(Some(&viewport));
 
-        let target = window.downgrade();
-        close.connect_clicked(move |_| {
-            if let Some(w) = target.upgrade() {
-                w.close();
-            }
-        });
         let keys = gtk::EventControllerKey::new();
         let target = window.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -950,8 +975,8 @@ impl Ui {
                 .css_classes(["q", "soft"])
                 .valign(gtk::Align::Center)
                 .sensitive(!downloading)
-                .tooltip_text("Download default Qwen3-0.6B model (~400 MB)")
                 .build();
+            dl_btn.update_property(&[gtk::accessible::Property::Description("Download default Qwen3-0.6B model (~400 MB)")]);
             let w = Rc::downgrade(self);
             dl_btn.connect_clicked(move |_| {
                 if let Some(ui) = w.upgrade() {
@@ -970,12 +995,10 @@ impl Ui {
                 .label(&empty_msg)
                 .xalign(0.0)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .css_classes(["status"])
                 .build();
-            if !downloading && dl_err.is_some() {
-                empty_text.set_tooltip_text(dl_err.as_deref());
-            }
             *self.home_dl_label.borrow_mut() = Some(empty_text.clone());
             let row = hbox(12);
             row.add_css_class("home-row");
@@ -1002,16 +1025,19 @@ impl Ui {
             } else {
                 models::format_size(m.bytes)
             };
-            let meta = gtk::Label::builder().label(&meta_text).css_classes(["status"]).build();
+            let meta = gtk::Label::builder().label(&meta_text).xalign(0.0).css_classes(["status"]).build();
+            let details = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            details.set_valign(gtk::Align::Center);
+            details.append(&name);
+            details.append(&meta);
             let inner = hbox(10);
             inner.append(&mark);
-            inner.append(&name);
-            inner.append(&meta);
+            inner.append(&details);
             let btn = gtk::Button::builder()
                 .child(&inner)
                 .css_classes(["row", "model-row"])
-                .tooltip_text(&*m.path.to_string_lossy())
                 .build();
+            btn.update_property(&[gtk::accessible::Property::Description(&m.path.to_string_lossy())]);
             if i > 0 {
                 btn.add_css_class("divided");
             }
@@ -1050,11 +1076,11 @@ impl Ui {
                 }
                 let n = fixes.len();
                 if n > 0 && fixed != self.st.borrow().text {
-                    self.fix_count.set_text(&n.to_string());
-                    self.fix_btn.set_tooltip_text(Some(&format!(
+                    self.fix_btn.set_label(&format!("Fix {n}"));
+                    self.fix_btn.update_property(&[gtk::accessible::Property::Label(&format!(
                         "Apply {n} spelling/grammar fix{}",
                         if n == 1 { "" } else { "es" }
-                    )));
+                    ))]);
                     self.fix_all.set_label(&if n == 1 { "Fix it".to_string() } else { format!("Fix all {n}") });
                     {
                         let mut st = self.st.borrow_mut();
@@ -1071,23 +1097,15 @@ impl Ui {
                         if o.text.text() != text {
                             o.text.set_text(&text);
                         }
-                        if o.text.has_css_class("placeholder") {
-                            o.text.remove_css_class("placeholder");
-                        }
                     }
                     if !o.btn.is_visible() {
                         o.btn.set_visible(true);
-                    }
-                    let label = writing(slot, self.st.borrow().options.len());
-                    if self.status.text() != label {
-                        self.status.set_text(&label);
                     }
                 }
             }
             Event::Ready { id, slot, text } if id == ai_req => {
                 let Some(o) = self.opts.get(slot) else { return };
                 o.text.set_text(&text);
-                o.text.remove_css_class("placeholder");
                 o.btn.set_sensitive(true);
                 o.btn.set_visible(true);
                 let (selected, busy, total) = {
@@ -1104,8 +1122,7 @@ impl Ui {
                 if busy && slot + 1 < total {
                     if let Some(next) = self.opts.get(slot + 1) {
                         if !next.btn.is_visible() {
-                            next.text.set_text("Writing…");
-                            next.text.add_css_class("placeholder");
+                            next.text.set_text("");
                             next.btn.set_sensitive(false);
                             next.btn.set_visible(true);
                         }
@@ -1118,12 +1135,12 @@ impl Ui {
                 // The row stays put while another try is made; `Done` removes it
                 // if nothing came of it.
                 if let Some(o) = self.opts.get(slot).filter(|_| slot == 0) {
-                    o.text.set_text("Thinking…");
-                    o.text.add_css_class("placeholder");
+                    o.text.set_text("");
                     o.btn.set_sensitive(false);
                 }
             }
             Event::Done { id } if id == ai_req => {
+                self.header_mark.set_visible_child_name("idle");
                 let (first_ready, selected_ready, unchanged) = {
                     let mut st = self.st.borrow_mut();
                     st.busy = false;
@@ -1148,6 +1165,7 @@ impl Ui {
                 self.maybe_arm_hide_after_busy();
             }
             Event::Error { id, msg } if id == ai_req => {
+                self.header_mark.set_visible_child_name("idle");
                 let any = {
                     let mut st = self.st.borrow_mut();
                     st.busy = false;
@@ -1167,6 +1185,7 @@ impl Ui {
                 self.maybe_arm_hide_after_busy();
             }
             Event::ModelMissing { id } if id == ai_req => {
+                self.header_mark.set_visible_child_name("idle");
                 let downloading = {
                     let mut st = self.st.borrow_mut();
                     st.busy = false;
@@ -1226,7 +1245,6 @@ impl Ui {
             self.copy2_btn.set_label("Copied");
         } else {
             self.copy_label.set_text("Copied");
-            self.bar_mark.reveal();
         }
         let w = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(Duration::from_millis(450), move || {
@@ -1371,6 +1389,7 @@ impl Ui {
             st.hide_after_busy = false;
         }
         self.fix_card.set_visible(false);
+        self.header_mark.set_visible_child_name("idle");
         self.win.set_visible(false);
     }
 
@@ -1448,31 +1467,37 @@ impl Ui {
     /// Positions the popup just below the pointer (or above it near the
     /// bottom edge) on whichever monitor the pointer is on.
     fn place(&self) {
-        if !self.layer {
-            return;
-        }
+        let anchor = self.layer.then(desktop::pointer_anchor).flatten();
+        let geometry = self.win.surface().and_then(|s| s.display().monitor_at_surface(&s))
+            .or_else(|| gdk::Display::default()?.monitors().item(0)?.downcast::<gdk::Monitor>().ok())
+            .map(|m| m.geometry());
+        let (mw, mh) = anchor.as_ref().and_then(|a| a.monitor.as_ref()).map(|m| m.logical_size())
+            .or_else(|| geometry.map(|g| (g.width(), g.height()))).unwrap_or((PANEL_W, 600));
+        let width = PANEL_W.min((mw - 12).max(1));
+        self.panel.set_width_request(width);
+        self.fix_card.set_width_request(FIX_LIST_W.min(width));
+        self.scroller.set_max_content_height(result_height(mh, mh - 48));
+        if !self.layer { return; }
         let win = &self.win;
         for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             win.set_anchor(e, false);
             win.set_margin(e, 0);
         }
-        let Some(a) = desktop::pointer_anchor() else {
+        let Some(a) = anchor else {
             // No pointer position on this compositor: top-centre of the output.
-            self.scroller.set_max_content_height(300);
             win.set_anchor(Edge::Top, true);
             win.set_margin(Edge::Top, 48);
             return;
         };
-        let (mw, mh) = a.monitor.as_ref().map_or((1920, 1080), |m| m.logical_size());
         if let Some(m) = a.monitor.as_ref().and_then(|m| gdk_monitor(&m.name)) {
             win.set_monitor(Some(&m));
         }
         win.set_anchor(Edge::Left, true);
-        win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - PANEL_W).max(0)));
+        win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - width).max(0)));
         // Flip above only when space below is insufficient and there is more room above.
         let above = a.y + GAP + PANEL_H > mh && a.y > mh - a.y;
         let avail_h = if above { (a.y - GAP).max(160) } else { (mh - a.y - GAP).max(160) };
-        self.scroller.set_max_content_height((avail_h - 160).clamp(120, 300));
+        self.scroller.set_max_content_height(result_height(mh, avail_h));
         // The fix list opens away from the pointer, so the bar stays where it
         // is: growing the other way would slide the list under the pointer and
         // a click meant for Fix would apply a single fix instead.
@@ -1491,6 +1516,12 @@ impl Ui {
             win.set_margin(Edge::Top, (a.y + GAP).clamp(0, (mh - 160).max(0)));
         }
     }
+}
+
+// Keep the footer reachable near an output edge, but let long paragraphs use
+// more of a tall screen. Both values are GTK logical pixels.
+fn result_height(screen: i32, available: i32) -> i32 {
+    (screen / 2).min(540).min(available - 154).max(1)
 }
 
 // --------------------------------------------------------------- terminals
@@ -1536,6 +1567,108 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a GTK display"]
+    fn settings_title_renders_in_caveat() {
+        gtk::init().unwrap();
+        load_css();
+        let popup = gtk::Window::new();
+        crate::fonts::register(&popup.pango_context().font_map().unwrap());
+        let title = gtk::Label::new(Some("Nibrift"));
+        title.add_css_class("settings-wordmark");
+        let settings = gtk::Window::builder().css_classes(["nibrift-app"]).child(&title).build();
+        settings.present();
+        let mut runs = title.layout().iter();
+        let mut run = runs.run_readonly().expect("the settings title has visible glyphs");
+        loop {
+            let font = run.item().analysis().font().describe();
+            assert_eq!(font.family().as_deref(), Some("Caveat"));
+            if !runs.next_run() { break; }
+            let Some(next) = runs.run_readonly() else { break };
+            run = next;
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn silver_cut_shine_completes_once_and_stops_on_unmap() {
+        gtk::init().unwrap();
+        let mark = SilverCutMark::new(17);
+        let win = gtk::Window::builder().child(&mark.area).build();
+        win.present();
+        let settings = mark.area.settings();
+        settings.set_gtk_enable_animations(true);
+        let done = Rc::new(Cell::new(false));
+        let flag = done.clone();
+        mark.shine(move || flag.set(true));
+        mark.shine(|| panic!("duplicate activation"));
+        let until = Instant::now() + Duration::from_secs(3);
+        while !done.get() && Instant::now() < until {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(done.get());
+        assert!(mark.tick.borrow().is_none());
+        mark.shine(|| panic!("hidden animation completed"));
+        win.set_visible(false);
+        assert!(mark.tick.borrow().is_none());
+        settings.set_gtk_enable_animations(false);
+        let flag = done.clone();
+        mark.shine(move || flag.set(false));
+        assert!(!done.get());
+        win.close();
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display (Broadway is sufficient)"]
+    fn eye_blinks_through_streaming_until_done() {
+        gtk::init().unwrap();
+        let app = gtk::Application::builder().application_id("io.github.nibrift.EyeTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let ui = Ui::new(&app, Config::default());
+        let eye = ui.header_mark.child_by_name("busy").unwrap();
+        eye.settings().set_gtk_enable_animations(true);
+        ui.stack.set_visible_child_name("panel");
+        ui.win.present();
+        {
+            let mut st = ui.st.borrow_mut();
+            st.ai_req = 42;
+            st.busy = true;
+            st.options = vec![None; 2];
+        }
+        ui.header_mark.set_visible_child_name("busy");
+        let wait_lid = |closed| {
+            let ctx = glib::MainContext::default();
+            let until = Instant::now() + Duration::from_secs(4);
+            while eye.has_css_class("blink") != closed && Instant::now() < until {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(eye.is_mapped());
+            assert_eq!(eye.has_css_class("blink"), closed);
+        };
+        ui.on_event(Event::Partial { id: 42, slot: 0, text: "First".into() });
+        wait_lid(true);
+        wait_lid(false);
+        ui.on_event(Event::Ready { id: 42, slot: 0, text: "First option".into() });
+        ui.on_event(Event::Done { id: 41 }); // abandoned request
+        wait_lid(true);
+        wait_lid(false);
+        ui.on_event(Event::Ready { id: 42, slot: 1, text: "Second option".into() });
+        ui.on_event(Event::Done { id: 42 });
+        assert!(!eye.is_mapped());
+        assert_eq!(ui.header_mark.visible_child_name().as_deref(), Some("idle"));
+        ui.win.close();
+    }
+
+    #[test]
+    fn results_fit_short_and_tall_outputs() {
+        assert_eq!(result_height(480, 240), 86);
+        assert_eq!(result_height(1080, 900), 540);
+        assert_eq!(result_height(720, 150), 1);
+    }
+
+    #[test]
     fn single_line_counts_every_char() {
         assert_eq!(terminal_input_len("git commit -m fix"), 17);
     }
@@ -1556,25 +1689,27 @@ mod tests {
 // ------------------------------------------------------------------ widgets
 
 const DARK: &str = "
-@define-color nb_bg #1a1a1b;
-@define-color nb_fg #ededee;
-@define-color nb_border #38383a;
-@define-color nb_line #252527;
-@define-color nb_hover #2a2a2c;
-@define-color nb_pressed #343436;
-@define-color nb_surface #242426;
-@define-color nb_muted #929295;
-@define-color nb_disabled #6c6c70;
-@define-color nb_primary #ededee;
-@define-color nb_primary_hover #ffffff;
-@define-color nb_primary_pressed #c9c9cc;
-@define-color nb_on_primary #17171a;
-@define-color nb_fix #ededee;
-@define-color nb_error #ff8a80;
-@define-color nb_switch_off #3a3a3c;
-@define-color nb_knob_off #a8a8ab;
-@define-color nb_row #303033;
-@define-color nb_badge #3a3a3d;
+@define-color nb_bg #181818;
+@define-color nb_canvas #232323;
+@define-color nb_selected #161616;
+@define-color nb_title #ededed;
+@define-color nb_fg #dedede;
+@define-color nb_label #cccccc;
+@define-color nb_border #404040;
+@define-color nb_hover #303030;
+@define-color nb_pressed #383838;
+@define-color nb_surface #252525;
+@define-color nb_muted #aaaaaa;
+@define-color nb_disabled #858585;
+@define-color nb_primary #dedede;
+@define-color nb_primary_hover #eeeeee;
+@define-color nb_primary_pressed #cccccc;
+@define-color nb_on_primary #181818;
+@define-color nb_error #ffa399;
+@define-color nb_switch_off #404040;
+@define-color nb_knob_off #b5b5b5;
+@define-color nb_row #353535;
+@define-color nb_badge #383838;
 ";
 
 fn load_css() {
@@ -1597,11 +1732,15 @@ fn gdk_monitor(connector: &str) -> Option<gdk::Monitor> {
         .find(|m| m.connector().as_deref() == Some(connector))
 }
 
-fn home_row(title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
+fn home_row(title: &str, hint: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
     let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).build();
     let row = hbox(12);
     row.add_css_class("home-row");
-    row.append(&label);
+    let copy = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    copy.set_valign(gtk::Align::Center);
+    copy.append(&label);
+    copy.append(&gtk::Label::builder().label(hint).xalign(0.0).wrap(true).css_classes(["status"]).build());
+    row.append(&copy);
     row.append(value);
     row
 }
@@ -1645,8 +1784,7 @@ fn fix_row(fix: &Fix, tick: bool) -> gtk::Button {
             .max_width_chars(18)
             .build()
     };
-    let old = label("", "old");
-    old.set_markup(&format!("<s>{}</s>", glib::markup_escape_text(&shown(&fix.old))));
+    let old = label(&shown(&fix.old), "old");
     let kind = gtk::Label::builder().label(fix.kind).css_classes(["status"]).hexpand(true).xalign(1.0).build();
     let row = hbox(8);
     if tick {
@@ -1677,7 +1815,81 @@ fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
 
 /// Footer text while option `slot` of `n` is being written.
 fn writing(slot: usize, n: usize) -> String {
-    if n <= 1 { "Generating…".to_string() } else { format!("Writing {} of {n}", slot + 1) }
+    if n <= 1 { String::new() } else { format!("{} / {n}", slot + 1) }
+}
+
+/// Swap in place so the header title and close button never shift.
+fn generation_mark() -> gtk::Stack {
+    let mark = gtk::Stack::builder().halign(gtk::Align::Start).valign(gtk::Align::Center)
+        .transition_type(gtk::StackTransitionType::None).build();
+    mark.add_named(&SilverCutMark::new(16).area, Some("idle"));
+    let busy = gtk::DrawingArea::builder().content_width(16).content_height(16)
+        .accessible_role(gtk::AccessibleRole::Img).build();
+    busy.update_property(&[gtk::accessible::Property::Label("Generating rewrite")]);
+    let blink_ms = Rc::new(Cell::new(250.0));
+    let pose = blink_ms.clone();
+    busy.set_draw_func(move |eye, cr, width, height| {
+        let side = width.min(height);
+        if side <= 0 { return; }
+        cr.translate(f64::from((width - side) / 2), f64::from((height - side) / 2));
+        let scale = f64::from(side) / 16.0;
+        cr.scale(scale, scale);
+        // Keep the block edges solid when the drawing surface uses a fractional scale.
+        cr.set_antialias(gtk::cairo::Antialias::None);
+        let c = eye.color();
+        cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), c.alpha().into());
+        cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+        // A tall lens and a squat one share a gaze, but the small lid lags behind.
+        for (x, width, height, lag) in [(1., 5., 9., 0.), (8., 7., 6., 18.)] {
+            let t: f64 = pose.get() - lag;
+            let open = if t < 70. { 1. - t / 70. } else { (t - 92.) / 140. }.clamp(0., 1.);
+            let eased = open * open * (3. - 2. * open);
+            let lid_top = 11. - (height - 1.) * eased;
+            cr.rectangle(x, lid_top, width, 12. - lid_top);
+            // The lid covers the stationary pupil as it descends.
+            let pupil_top = lid_top.max(9.);
+            if pupil_top < 11. {
+                cr.rectangle(x + 2., pupil_top, 2., 11. - pupil_top);
+            }
+        }
+        let _ = cr.fill();
+    });
+    let task = Rc::new(RefCell::new(None));
+    let running = task.clone();
+    busy.connect_map(move |eye| {
+        blink_ms.set(250.);
+        eye.remove_css_class("blink");
+        if !eye.settings().is_gtk_enable_animations() { return; }
+        let weak = eye.downgrade();
+        let blink_ms = blink_ms.clone();
+        *running.borrow_mut() = Some(glib::spawn_future_local(async move {
+            loop {
+                // Blink independently of token arrivals, even between options.
+                for ms in [1450, 2300, 200, 1850] {
+                    glib::timeout_future(Duration::from_millis(ms)).await;
+                    let Some(eye) = weak.upgrade() else { return };
+                    if !eye.settings().is_gtk_enable_animations() { continue; }
+                    let start = Instant::now();
+                    loop {
+                        let t = if eye.settings().is_gtk_enable_animations() {
+                            start.elapsed().as_secs_f64() * 1000.
+                        } else { 250. };
+                        blink_ms.set(t);
+                        set_class(&eye, "blink", (70.0..92.0).contains(&t));
+                        eye.queue_draw();
+                        if t >= 250. { break; }
+                        glib::timeout_future(Duration::from_millis(16)).await;
+                    }
+                }
+            }
+        }));
+    });
+    busy.connect_unmap(move |eye| {
+        if let Some(task) = task.borrow_mut().take() { task.abort(); }
+        eye.remove_css_class("blink");
+    });
+    mark.add_named(&busy, Some("busy"));
+    mark
 }
 
 fn hbox(spacing: i32) -> gtk::Box {
@@ -1686,7 +1898,7 @@ fn hbox(spacing: i32) -> gtk::Box {
 
 fn button_with_icon(glyph: Glyph, label: &str) -> (gtk::Button, gtk::Label) {
     let row = hbox(6);
-    row.append(&doodle(glyph, 15));
+    row.append(&doodle(glyph, 16));
     let l = gtk::Label::new(Some(label));
     row.append(&l);
     (gtk::Button::builder().child(&row).css_classes(["q"]).build(), l)
@@ -1698,56 +1910,11 @@ struct Stroke {
     curves: &'static [[f64; 6]],
 }
 
-/// Traces the nib of dist/nibrift.svg in its 100-unit box, tip down, with the
-/// breather hole as a second outline (fill with the even-odd rule).
-fn nib_path(cr: &gtk::cairo::Context) {
-    cr.move_to(38.0, 12.0);
-    cr.line_to(62.0, 12.0);
-    cr.curve_to(64.667, 12.0, 66.5, 13.333, 67.5, 16.0);
-    cr.curve_to(74.0, 32.0, 78.0, 44.0, 74.0, 56.0);
-    cr.curve_to(70.0, 68.0, 58.0, 82.0, 50.0, 92.0);
-    cr.curve_to(42.0, 82.0, 30.0, 68.0, 26.0, 56.0);
-    cr.curve_to(22.0, 44.0, 26.0, 32.0, 32.5, 16.0);
-    cr.curve_to(33.5, 13.333, 35.333, 12.0, 38.0, 12.0);
-    cr.close_path();
-    cr.new_sub_path();
-    cr.arc(50.0, 50.0, 8.0, 0.0, std::f64::consts::TAU);
-    cr.close_path();
-}
-
-/// Fills the nib in `tone`, turned to writing angle, in a `side` square.
-fn paint_nib(cr: &gtk::cairo::Context, side: f64, tone: Rgb) {
-    let _ = cr.save();
-    cr.scale(side / 100.0, side / 100.0);
-    cr.translate(50.0, 50.0);
-    cr.rotate(40.0_f64.to_radians());
-    cr.translate(-50.0, -50.0);
-    nib_path(cr);
-    cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
-    cr.set_source_rgb(tone.0, tone.1, tone.2);
-    let _ = cr.fill();
-    let _ = cr.restore();
-}
-
-/// Limits drawing to the part of the mark a wipe has reached. Its edge leans at the
-/// pen-cut angle, 3 units across per 8 down.
-fn clip_wipe(cr: &gtk::cairo::Context, side: f64, edge: f64) {
-    let s = side / 100.0;
-    let at = |y: f64| (edge - (y - 50.0) * 0.375) * s;
-    cr.move_to(-100.0 * s, -100.0 * s);
-    cr.line_to(at(-100.0), -100.0 * s);
-    cr.line_to(at(200.0), 200.0 * s);
-    cr.line_to(-100.0 * s, 200.0 * s);
-    cr.close_path();
-    cr.clip();
-}
-
 /// The clean button icons, in a 24-unit box centred on (12, 12).
 #[derive(Clone, Copy)]
 enum Glyph {
     Copy,
     Close,
-    Retry,
     Check,
 }
 
@@ -1782,24 +1949,6 @@ impl Glyph {
                 start: (5.5, 12.5),
                 curves: &[[7.5, 14.5, 8.5, 15.5, 10.0, 17.0], [13.0, 13.5, 16.0, 10.5, 18.5, 7.5]],
             }],
-            Glyph::Retry => &[
-                Stroke {
-                    start: (19.0, 13.0),
-                    curves: &[
-                        [18.6, 16.6, 15.6, 19.5, 12.0, 19.5],
-                        [7.9, 19.5, 4.5, 16.1, 4.5, 12.0],
-                        [4.5, 7.9, 7.9, 4.5, 12.0, 4.5],
-                        [14.6, 4.5, 16.9, 5.8, 18.2, 7.9],
-                    ],
-                },
-                Stroke {
-                    start: (18.7, 3.8),
-                    curves: &[
-                        [18.6, 5.3, 18.5, 6.8, 18.4, 8.3],
-                        [16.9, 8.2, 15.4, 8.1, 13.9, 8.0],
-                    ],
-                },
-            ],
         }
     }
 }
@@ -1839,125 +1988,108 @@ fn doodle(glyph: Glyph, size: i32) -> gtk::DrawingArea {
     da
 }
 
-type Rgb = (f64, f64, f64);
-
-const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
-    (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0)
-}
-
-/// How long the mark takes to wipe in.
-const REVEAL_MS: f64 = 240.0;
-/// The mark's colour inside the app.
-const TONE_TOP: Rgb = rgb(0xff, 0x9a, 0xac);
-/// Each layer of the wipe: tone and delay as a fraction of the animation. The two
-/// copies lead in darker shades of the mark, fading toward the popup's background.
-const WIPE: [(Rgb, f64); 3] = [(rgb(0x5a, 0x3e, 0x43), 0.0), (rgb(0x9f, 0x64, 0x6f), 0.1), (TONE_TOP, 0.22)];
-/// Where the wipe's edge starts and ends, in the mark's 100 units.
-const WIPE_FROM: f64 = 0.0;
-const WIPE_TO: f64 = 125.0;
-
 /// A number in a small disc. A label centres the font's line box, which leaves
 /// digits off-centre with many fonts, so this centres the glyph ink bounds
 /// using the active Pango font description.
-#[derive(Clone)]
-struct Badge {
+fn option_badge(number: usize) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(18)
+        .content_height(18)
+        .valign(gtk::Align::Start)
+        .halign(gtk::Align::Center)
+        .css_classes(["badge"])
+        .build();
+    let text = number.to_string();
+    area.set_draw_func(move |da, cr, w, h| {
+        let layout = da.create_pango_layout(Some(&text));
+        let (ink, _) = layout.extents();
+        let scale = gtk::pango::SCALE as f64;
+        let iw = ink.width() as f64 / scale;
+        let ih = ink.height() as f64 / scale;
+        let ix = ink.x() as f64 / scale;
+        let iy = ink.y() as f64 / scale;
+        let c = da.color();
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+        cr.move_to((w as f64 - iw) / 2.0 - ix, (h as f64 - ih) / 2.0 - iy);
+        crate::fonts::show_layout(cr, &layout);
+    });
+    area
+}
+
+struct SilverCutMark {
     area: gtk::DrawingArea,
-    text: Rc<RefCell<String>>,
+    progress: Rc<Cell<Option<f64>>>,
+    tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
 }
 
-impl Badge {
-    const SIZE: i32 = 18;
-
-    fn new(text: &str, classes: &[&str], valign: gtk::Align) -> Self {
-        let area = gtk::DrawingArea::builder()
-            .content_width(Self::SIZE)
-            .content_height(Self::SIZE)
-            .valign(valign)
-            .halign(gtk::Align::Center)
-            .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
-            .build();
-        let text = Rc::new(RefCell::new(text.to_string()));
-        let shown = text.clone();
-        area.set_draw_func(move |da, cr, w, h| {
-            let text = shown.borrow();
-            let layout = da.create_pango_layout(Some(&text));
-            let (ink, _) = layout.extents();
-            let scale = gtk::pango::SCALE as f64;
-            let iw = ink.width() as f64 / scale;
-            let ih = ink.height() as f64 / scale;
-            let ix = ink.x() as f64 / scale;
-            let iy = ink.y() as f64 / scale;
-            let c = da.color();
-            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
-            cr.move_to((w as f64 - iw) / 2.0 - ix, (h as f64 - ih) / 2.0 - iy);
-            crate::fonts::show_layout(cr, &layout);
-        });
-        Self { area, text }
-    }
-
-    fn set_text(&self, text: &str) {
-        // Two digits need a wider pill; one digit stays a circle.
-        let extra = text.chars().count().saturating_sub(1) as i32 * 7;
-        self.area.set_content_width(Self::SIZE + extra);
-        *self.text.borrow_mut() = text.to_string();
-        self.area.queue_draw();
-    }
-}
-
-#[derive(Clone)]
-struct NibMark {
-    area: gtk::DrawingArea,
-    shown: Rc<Cell<f64>>,
-    started: Rc<Cell<Option<i64>>>,
-    ticking: Rc<Cell<bool>>,
-}
-
-impl NibMark {
+impl SilverCutMark {
     fn new(size: i32) -> Self {
         let area = drawing(size);
-        let shown = Rc::new(Cell::new(1.0_f64));
-        let progress = shown.clone();
-        area.set_draw_func(move |_, cr, w, h| {
-            let side = w.min(h) as f64;
-            let t = progress.get();
-            if t >= 1.0 {
-                paint_nib(cr, side, TONE_TOP);
-                return;
-            }
-            for (tone, delay) in WIPE {
-                let local = ((t - delay) / (1.0 - delay)).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - local).powi(3);
-                let _ = cr.save();
-                clip_wipe(cr, side, WIPE_FROM + (WIPE_TO - WIPE_FROM) * eased);
-                paint_nib(cr, side, tone);
-                let _ = cr.restore();
+        let progress = Rc::new(Cell::new(None::<f64>));
+        let tick = Rc::new(RefCell::new(None::<gtk::TickCallbackId>));
+        let bytes = glib::Bytes::from_static(include_bytes!("../dist/icons/silver-cut.png"));
+        let stream = gio::MemoryInputStream::from_bytes(&bytes);
+        let pixels = gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, gio::Cancellable::NONE)
+            .expect("valid bundled Silver Cut mark");
+        let (w, h) = (pixels.width(), pixels.height());
+        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
+        let ctx = gtk::cairo::Context::new(&surface).unwrap();
+        ctx.set_source_pixbuf(&pixels, 0., 0.);
+        ctx.paint().unwrap();
+        drop(ctx);
+
+        let phase = progress.clone();
+        area.set_draw_func(move |_, cr, width, height| {
+            let scale = (width as f64 / w as f64).min(height as f64 / h as f64);
+            cr.translate((width as f64 - w as f64 * scale) / 2., (height as f64 - h as f64 * scale) / 2.);
+            cr.scale(scale, scale);
+            let _ = cr.set_source_surface(&surface, 0., 0.);
+            cr.source().set_filter(gtk::cairo::Filter::Best);
+            let _ = cr.paint();
+            if let Some(t) = phase.get() {
+                let x = w as f64 * (1.7 * t - 0.45);
+                let light = gtk::cairo::LinearGradient::new(x, 0., x + w as f64 * 0.35, h as f64 * 0.10);
+                light.add_color_stop_rgba(0., 1., 1., 1., 0.);
+                light.add_color_stop_rgba(0.5, 0.97, 0.98, 1., 0.85);
+                light.add_color_stop_rgba(1., 1., 1., 1., 0.);
+                let _ = cr.set_source(&light);
+                let _ = cr.mask_surface(&surface, 0., 0.);
             }
         });
-        Self { area, shown, started: Rc::default(), ticking: Rc::default() }
+        let pending = tick.clone();
+        let phase = progress.clone();
+        area.connect_unmap(move |_| {
+            if let Some(id) = pending.borrow_mut().take() { id.remove(); }
+            phase.set(None);
+        });
+        Self { area, progress, tick }
     }
 
-    /// Wipes the mark in from nothing. Repaints only while it is moving.
-    fn reveal(&self) {
-        self.started.set(None);
-        self.shown.set(0.0);
-        self.area.queue_draw();
-        if self.ticking.replace(true) {
-            return; // the running tick picks up the restart
+    fn shine(&self, finished: impl Fn() + 'static) {
+        if self.tick.borrow().is_some() { return; }
+        if !self.area.settings().is_gtk_enable_animations() {
+            finished();
+            return;
         }
-        let (shown, started, ticking) = (self.shown.clone(), self.started.clone(), self.ticking.clone());
-        self.area.add_tick_callback(move |area, clock| {
+        let start = Cell::new(None);
+        let phase = self.progress.clone();
+        let pending = self.tick.clone();
+        let id = self.area.add_tick_callback(move |area, clock| {
             let now = clock.frame_time();
-            let from = *started.get().get_or_insert(now);
-            started.set(Some(from));
-            let t = ((now - from) as f64 / 1000.0 / REVEAL_MS).min(1.0);
-            shown.set(t);
-            area.queue_draw();
-            if t < 1.0 {
-                glib::ControlFlow::Continue
-            } else {
-                ticking.set(false);
-                glib::ControlFlow::Break
+            let from = start.get().unwrap_or(now);
+            start.set(Some(from));
+            let elapsed = now - from;
+            if elapsed >= 130_000 {
+                pending.borrow_mut().take();
+                phase.set(None);
+                area.queue_draw();
+                finished();
+                return glib::ControlFlow::Break;
             }
+            phase.set(Some(elapsed as f64 / 130_000.));
+            area.queue_draw();
+            glib::ControlFlow::Continue
         });
+        self.tick.replace(Some(id));
     }
 }

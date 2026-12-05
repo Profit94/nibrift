@@ -63,8 +63,6 @@ fn run_service() -> glib::ExitCode {
     if std::env::var_os("GSK_RENDERER").is_none() {
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
-    fonts::register();
-
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)

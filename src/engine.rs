@@ -335,7 +335,7 @@ fn worker(
                         let cell = if keep { &mut prompts[i] } else { &mut once };
                         if cell.is_none() {
                             let user = format!("<<<\n{}\n>>>", line.trim());
-                            match llm.prompt(&system, &user, line.chars().count() / 2 + 96) {
+                            match llm.prompt(&system, &user, line.chars().count() / 2 + 96, is_current) {
                                 Ok(p) => *cell = Some(p),
                                 Err(e) => {
                                     failed = Some(e);
@@ -364,17 +364,19 @@ fn worker(
                                 return false;
                             }
                             let unclosed_think = so_far.contains("<think>") && !so_far.contains("</think>");
+                            if unclosed_think {
+                                return true;
+                            }
                             let cur = tidy_fragment(&clean(so_far, line), line);
                             // Not worth finishing: it would only be dropped at the end.
                             let said = words(&cur);
-                            if !unclosed_think
-                                && (said.len() > limit || (cur.contains("```") && !line.contains("```")) || tracks(&said, &known))
+                            if said.len() > limit || (cur.contains("```") && !line.contains("```")) || tracks(&said, &known)
                             {
                                 copying = true;
                                 return false;
                             }
                             // Only slot 0 streams live text in the UI; throttle to avoid layout/repaint storms.
-                            if slot == 0 && !unclosed_think && last_emit.elapsed() >= STREAM_INTERVAL {
+                            if slot == 0 && last_emit.elapsed() >= STREAM_INTERVAL {
                                 last_emit = Instant::now();
                                 let text = if i == 0 { cur } else { format!("{before}\n{cur}") };
                                 send(Event::Partial { id, slot, text });
@@ -453,7 +455,7 @@ pub fn tidy_fragment(cleaned: &str, original: &str) -> String {
     let orig_t = original.trim();
     if original.contains('\n')
         || orig_t.is_empty()
-        || words(orig_t).len() > 4
+        || orig_t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).nth(4).is_some()
         || orig_t.ends_with(['.', '!', '?', ':', ';'])
     {
         return cleaned.to_string();

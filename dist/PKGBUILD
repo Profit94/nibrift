@@ -6,7 +6,7 @@ pkgdesc="Private, on-device AI writing tools for the Linux desktop"
 arch=('x86_64' 'aarch64')
 url="https://github.com/solx/nibrift"
 license=('MIT')
-depends=('gtk4' 'gtk4-layer-shell' 'wl-clipboard' 'curl')
+depends=('gtk4' 'pango>=1.56' 'gtk4-layer-shell' 'wl-clipboard' 'curl')
 optdepends=('wtype: replace text on wlroots compositors (Hyprland, Sway)'
             'ydotool: replace text on KDE/GNOME'
             'libnotify: notification when paste injection is unavailable')

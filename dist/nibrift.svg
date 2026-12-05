@@ -1,21 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="-1 -1 180 180">
+  <title>Nibrift — Silver Cut</title>
   <defs>
-    <radialGradient id="peach" gradientUnits="userSpaceOnUse" cx="435" cy="51" r="634">
-      <stop offset="0" stop-color="#ffd0b0"/>
-      <stop offset="0.6" stop-color="#ffd0b0" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="rose" gradientUnits="userSpaceOnUse" cx="51" cy="486" r="670">
-      <stop offset="0" stop-color="#d98aa0"/>
-      <stop offset="0.62" stop-color="#d98aa0" stop-opacity="0"/>
-    </radialGradient>
-    <path id="nib" d="M38 12H62Q66 12 67.5 16C74 32 78 44 74 56C70 68 58 82 50 92C42 82 30 68 26 56C22 44 26 32 32.5 16Q34 12 38 12Z"/>
+    <linearGradient id="chrome" x1=".16" y1="0" x2=".78" y2="1">
+      <stop stop-color="#798189"/><stop offset=".14" stop-color="#f3f5f6"/>
+      <stop offset=".27" stop-color="#bfc5ca"/><stop offset=".44" stop-color="#62696e"/>
+      <stop offset=".495" stop-color="#373d42"/><stop offset=".51" stop-color="#a0a7ad"/>
+      <stop offset=".59" stop-color="#e3e7e9"/><stop offset=".78" stop-color="#929a9f"/>
+      <stop offset="1" stop-color="#50575c"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1=".1" x2=".85" y2=".95">
+      <stop stop-color="#fafafa"/><stop offset=".34" stop-color="#a8adb1"/><stop offset=".58" stop-color="#3c4247"/><stop offset=".82" stop-color="#d6dadc"/><stop offset="1" stop-color="#666e73"/>
+    </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="120" fill="#eeaeb2"/>
-  <rect width="512" height="512" rx="120" fill="url(#rose)"/>
-  <rect width="512" height="512" rx="120" fill="url(#peach)"/>
-  <g transform="translate(72 72) scale(3.68)" fill="#fff">
-    <use href="#nib" transform="translate(-14 -11) rotate(40 50 50)" opacity="0.22"/>
-    <use href="#nib" transform="translate(-4 -3) rotate(40 50 50)" opacity="0.45"/>
-    <path transform="translate(6 5) rotate(40 50 50)" fill-rule="evenodd" d="M38 12H62Q66 12 67.5 16C74 32 78 44 74 56C70 68 58 82 50 92C42 82 30 68 26 56C22 44 26 32 32.5 16Q34 12 38 12ZM44 50a6 6 0 1 0 12 0a6 6 0 1 0-12 0ZM48.6 56H51.4V84H48.6Z"/>
-  </g>
+  <rect width="178" height="178" rx="39" fill="#020202" stroke="#393939"/>
+    <g id="silver-cut" transform="translate(6 9) scale(1.66)">
+      <path fill="url(#chrome)" stroke="url(#lip)" stroke-width="1.4" d="M16 69C28 61 32 43 46 30C57 20 69 18 84 20C73 24 67 30 60 39C50 52 37 57 29 64C24 68 20 71 16 69ZM32 75C43 66 46 58 55 51C61 46 72 42 82 40C76 46 72 53 65 62C58 71 46 78 32 75Z"/>
+      <path d="M40 39Q53 20 73 22" stroke="#fff" opacity=".7" fill="none" stroke-linecap="round"/>
+    </g>
 </svg>

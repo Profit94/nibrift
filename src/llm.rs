@@ -81,7 +81,9 @@ impl Llm {
     /// Reads `system` and `user` into a fresh context, ready to be answered up
     /// to `max_tokens` long. Reading the prompt is the slow part on a CPU, so
     /// one `Prompt` serves every option written for the same text.
-    pub fn prompt(&self, system: &str, user: &str, max_tokens: usize) -> Result<Prompt<'_>, String> {
+    pub fn prompt(
+        &self, system: &str, user: &str, max_tokens: usize, is_current: impl Fn() -> bool,
+    ) -> Result<Prompt<'_>, String> {
         let threads = self.threads;
         let model = self.model.as_ref().ok_or("model-missing")?;
 
@@ -113,6 +115,10 @@ impl Llm {
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let last = tokens.len() - 1;
         for (ci, chunk) in tokens.chunks(N_BATCH).enumerate() {
+            // Don't finish reading a long selection after the user has moved on.
+            if !is_current() {
+                return Err("Generation cancelled".into());
+            }
             batch.clear();
             for (j, &t) in chunk.iter().enumerate() {
                 let pos = ci * N_BATCH + j;
@@ -190,9 +196,9 @@ impl Prompt<'_> {
             .collect();
         let mut opening = (!banned.is_empty()).then(|| chain(Some(LlamaSampler::logit_bias(model.n_vocab(), &banned))));
 
-        let mut out: Vec<u8> = Vec::new();
+        let mut out = Vec::with_capacity(max_tokens * 4);
         let mut pos = self.len as i32;
-        for _ in 0..max_tokens {
+        for step in 0..max_tokens {
             let tok = match opening.take() {
                 Some(mut first) => first.sample(ctx, batch.n_tokens() - 1),
                 None => sampler.sample(ctx, batch.n_tokens() - 1),
@@ -200,12 +206,13 @@ impl Prompt<'_> {
             if vocab.is_eog(tok) {
                 break;
             }
-            out.extend(vocab.token_to_piece(tok, false, None));
+            vocab.token_to_piece_into(tok, &mut out, false, None);
             let valid = match std::str::from_utf8(&out) {
                 Ok(s) => s,
                 Err(e) => std::str::from_utf8(&out[..e.valid_up_to()]).unwrap(),
             };
-            if !on_text(valid) {
+            // No further logits are needed once the answer hits its token cap.
+            if !on_text(valid) || step + 1 == max_tokens {
                 break;
             }
             batch.clear();

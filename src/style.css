@@ -1,16 +1,13 @@
 /* Nibrift: flat, compact popup in the rounded style of current Linux desktops:
-   pill buttons, round close buttons, rows grouped into rounded lists.
-   No shadows or blur. The only animations are a short press on buttons and the
-   nib wiping into place (see NibMark in ui.rs), both of which the software
-   renderer draws without a GPU. The window repaints only on change.
+   soft-cornered controls, small icon buttons, rows grouped into rounded lists.
+   No blur. The header eye blinks only during visible generation.
    The @nb_* colors come from the palette in ui.rs. */
 
 /* GTK sizes are logical pixels; output scaling applies to type and artwork together. */
 window.nibrift,
 window.nibrift-app,
-popover,
-tooltip {
-  font-family: "Manrope", sans-serif;
+popover {
+  font-family: "Inter", sans-serif;
 }
 
 window.nibrift,
@@ -27,46 +24,47 @@ window.nibrift.solid-csd {
 }
 
 .card {
-  border-radius: 16px;
+  border-radius: 12px;
   background-color: @nb_bg;
   border: 1px solid @nb_border;
   color: @nb_fg;
   font-size: 12px;
 }
-.card.bar { border-radius: 999px; padding: 4px; }
+.card.bar { padding: 4px; }
 .card.fix-card { padding: 6px; }
-.fix-foot { padding-left: 8px; }
+.fix-foot { padding: 2px 0 2px 12px; }
 
 button.q {
   min-height: 26px;
   min-width: 26px;
   padding: 0 12px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: none;
   box-shadow: none;
   outline: none;
   background: transparent;
   color: @nb_fg;
   font-weight: 500;
-  transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 220ms ease-out, background-color 180ms ease-out;
 }
 button.q:hover  { background-color: @nb_hover; }
-button.q:active { background-color: @nb_pressed; transform: scale(0.94); }
+button.q:active { background-color: @nb_pressed; transform: scale(0.98); }
 button.q.icon   { padding: 0; }
-button.q.icon:active { transform: scale(0.82) rotate(-8deg); }
+button.q.mark-button:hover, button.q.mark-button:active { background: transparent; }
 button.q.round  { min-height: 24px; min-width: 24px; }
 button.q.soft   { background-color: @nb_surface; }
 button.q.soft:hover { background-color: @nb_pressed; }
 .bar button.q.soft, .head button.q.soft, headerbar button.q.soft, .home-row button.q.soft { background-color: @nb_hover; }
 .bar button.q.soft:hover, .head button.q.soft:hover, headerbar button.q.soft:hover, .home-row button.q.soft:hover { background-color: @nb_pressed; }
-button.q.fix    { padding: 0 5px 0 11px; }
+button.q.fix    { padding: 0 8px; }
+.bar button.q:active, .fix-card button.q:active { transform: none; }
 button.q.primary { background-color: @nb_primary; color: @nb_on_primary; font-weight: 600; }
 button.q.primary:hover  { background-color: @nb_primary_hover; }
 button.q.primary:active { background-color: @nb_primary_pressed; }
 button.q.primary:disabled { background-color: @nb_pressed; color: @nb_disabled; }
 button.q:disabled { color: @nb_disabled; }
 
-/* A small round count or option number. */
+/* A small round rewrite option number. */
 .badge {
   min-width: 18px;
   min-height: 18px;
@@ -76,37 +74,38 @@ button.q:disabled { color: @nb_disabled; }
   background-color: @nb_badge;
   color: @nb_fg;
 }
-.badge.count, .selected .badge { background-color: @nb_primary; color: @nb_on_primary; }
+.selected .badge { background-color: @nb_primary; color: @nb_on_primary; }
 
 /* Writing Tools: header, tabs, content, footer. */
-.head { padding: 10px 10px 10px 14px; }
+.head { padding: 10px 12px; }
 .tabs { padding: 0 12px; }
-.content { padding: 0 12px; }
-.foot { padding: 0 12px 12px 16px; }
-.title { font-weight: 600; font-size: 13px; }
-.seg { padding: 3px; border-radius: 999px; background-color: @nb_surface; }
-.seg.small { background-color: @nb_bg; }
+.result-viewport, .rows, .result-box { border-radius: 8px; }
+.foot { padding: 0 12px 12px; }
+.title { color: @nb_title; font-weight: 600; font-size: 13px; }
+.seg { padding: 3px; border-radius: 9px; background-color: @nb_surface; }
+.seg.small { border-radius: 7px; }
 
 button.chip {
   min-height: 26px;
   padding: 0 7px;
-  border-radius: 999px;
-  border: none;
+  border-radius: 6px;
+  border: 1px solid transparent;
   outline: none;
   background: transparent;
   box-shadow: none;
-  color: @nb_fg;
+  color: @nb_muted;
   font-size: 11px;
   font-weight: 500;
-  transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 220ms ease-out, background-color 180ms ease-out;
 }
 button.chip:hover { background-color: @nb_hover; }
-button.chip:active { transform: scale(0.95); }
-button.chip.active { background-color: @nb_primary; color: @nb_on_primary; font-weight: 600; }
-.seg.small button.chip { min-height: 22px; min-width: 30px; padding: 0; }
+button.chip:active { transform: scale(0.98); }
+button.chip.active { background-color: @nb_selected; border-color: @nb_border; color: @nb_title; font-weight: 600; }
+.seg.small { padding: 2px; }
+.seg.small button.chip { border-radius: 5px; min-height: 20px; min-width: 24px; padding: 0; }
 
-/* A rounded list: fixes, rewrite options, settings. */
-.rows { border-radius: 12px; background-color: @nb_surface; }
+/* The result viewport and the list inside it share a contour. */
+.rows { background-color: @nb_surface; }
 button.row {
   min-height: 36px;
   padding: 0 12px;
@@ -137,18 +136,19 @@ button.row.opt.selected:hover { background-color: @nb_row; }
 }
 .off .tick { border-color: @nb_muted; background-color: transparent; color: transparent; }
 
-.result-box { min-height: 40px; padding: 12px; border-radius: 12px; background-color: @nb_surface; }
-.result { font-size: 13px; line-height: 1.45; color: @nb_fg; }
+.result-box { min-height: 40px; padding: 12px; background-color: @nb_surface; }
+.result { font-size: 13px; line-height: 1.32; color: @nb_fg; }
 .result.placeholder { color: @nb_muted; }
 .result.error { color: @nb_error; }
 .status { font-size: 12px; color: @nb_muted; }
 .card .status { font-size: 11px; }
+.fix-card .status { font-size: 12px; }
 
 /* ---- app window ---- */
 
 window.nibrift-app,
 window.nibrift-app.csd {
-  background-color: @nb_bg;
+  background-color: @nb_canvas;
   color: @nb_fg;
   font-size: 13px;
   box-shadow: none;
@@ -156,38 +156,47 @@ window.nibrift-app.csd {
   outline: none;
   backdrop-filter: none;
 }
-window.nibrift-app headerbar {
+window.nibrift-app .settings-title {
   min-height: 46px;
   padding: 0 10px;
   border: none;
   border-radius: 0;
   box-shadow: none;
-  background: @nb_bg;
+  background: transparent;
   color: @nb_fg;
 }
-.home { padding: 4px 12px 12px; }
-.home-title { font-weight: 600; }
-.home-foot { padding-left: 4px; }
-.group-head { padding: 0 4px; }
-.group-label { padding: 0 4px; font-size: 12px; font-weight: 600; }
-.group-head .group-label { padding: 0; }
-button.q.compact {
-  min-height: 22px;
-  padding: 0 10px;
-  font-size: 11px;
+.home { padding: 12px; }
+.settings-wordmark {
+  font-family: "Caveat", cursive;
+  font-weight: 400;
+  font-size: 2.35em;
+  color: #686868;
+  transition: color 150ms ease-out;
 }
-.home-row { min-height: 46px; padding: 0 12px; }
-.home-row .seg { margin-right: -4px; }
-button.row.model-row { min-height: 40px; padding: 6px 12px; }
-.model-name { font-weight: 400; color: @nb_fg; }
-.active-model .model-name { font-weight: 600; }
-/* Pill switch; GTK's on/off glyphs are hidden. */
+.settings-wordmark:hover { color: #dedede; }
+.home .rows { background-color: @nb_bg; border: 1px solid @nb_border; }
+.panel button.q.icon image, .home button.q.compact image { -gtk-icon-size: 14px; }
+button.q:focus-visible, button.chip:focus-visible, button.row:focus-visible, switch:focus-visible {
+  outline: 2px solid @nb_primary_hover;
+  outline-offset: -2px;
+}
+.home-foot { padding: 0 4px; }
+.group-head { padding: 0 4px; }
+.group-label { min-height: 24px; color: @nb_label; padding: 0 4px; font-size: 12px; font-weight: 600; }
+.group-head .group-label { padding: 0; }
+.home .tick { border-radius: 5px; }
+.home button.q { min-height: 24px; padding: 0 10px; font-size: 12px; }
+.home button.q.compact { min-width: 24px; padding: 0; }
+.home-row, button.row.model-row { min-height: 36px; padding: 5px 12px; }
+.model-name { font-weight: 400; color: @nb_label; }
+.active-model .model-name { font-weight: 600; color: @nb_title; }
+/* Compact rectangular switch; GTK's on/off glyphs are hidden. */
 switch {
-  min-width: 40px;
-  min-height: 22px;
+  min-width: 34px;
+  min-height: 20px;
   padding: 0;
   border: none;
-  border-radius: 11px;
+  border-radius: 8px;
   background-color: @nb_switch_off;
   background-image: none;
   box-shadow: none;
@@ -199,11 +208,11 @@ switch:checked { background-color: @nb_primary; }
 switch:checked:hover { background-color: @nb_primary_hover; }
 switch image { color: transparent; min-width: 0; min-height: 0; -gtk-icon-size: 0; }
 switch > slider {
-  min-width: 18px;
-  min-height: 18px;
+  min-width: 16px;
+  min-height: 16px;
   margin: 2px;
   border: none;
-  border-radius: 9px;
+  border-radius: 5px;
   background-image: none;
   background-color: @nb_knob_off;
   box-shadow: none;

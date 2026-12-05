@@ -1,24 +1,12 @@
-//! Registers the bundled Manrope fonts with Fontconfig so Nibrift renders with
-//! a consistent, self-contained typeface without relying on installed fonts.
+//! Registers the bundled interface and wordmark fonts with GTK's Pango font map.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const FONTS: &[(&str, &[u8])] = &[
-    ("Manrope-Regular.ttf", include_bytes!("../dist/fonts/Manrope-Regular.ttf")),
-    ("Manrope-Medium.ttf", include_bytes!("../dist/fonts/Manrope-Medium.ttf")),
-    ("Manrope-SemiBold.ttf", include_bytes!("../dist/fonts/Manrope-SemiBold.ttf")),
-    ("Manrope-Bold.ttf", include_bytes!("../dist/fonts/Manrope-Bold.ttf")),
+    ("Inter-Variable.ttf", include_bytes!("../dist/fonts/Inter-Variable.ttf")),
+    ("Caveat-Variable.ttf", include_bytes!("../dist/fonts/Caveat-Variable.ttf")),
 ];
-
-#[cfg(target_os = "linux")]
-#[link(name = "fontconfig")]
-unsafe extern "C" {
-    fn FcConfigAppFontAddFile(
-        config: *mut std::ffi::c_void,
-        file: *const std::ffi::c_char,
-    ) -> i32;
-}
 
 #[link(name = "pangocairo-1.0")]
 unsafe extern "C" {
@@ -36,10 +24,13 @@ pub fn show_layout(cr: &gtk::cairo::Context, layout: &gtk::pango::Layout) {
 }
 
 /// Writes the bundled fonts to Nibrift's cache directory if needed and registers
-/// them for this process's Fontconfig instance.
-pub fn register() {
+/// them on the font map GTK uses to draw labels.
+pub fn register(font_map: &pango::FontMap) {
+    use pango::prelude::FontMapExt;
     for path in sync_fonts_to_dir(&cache_font_dir()) {
-        add_app_font(&path);
+        if let Err(error) = font_map.add_font_file(&path) {
+            eprintln!("nibrift: could not load {}: {error}", path.display());
+        }
     }
 }
 
@@ -74,30 +65,13 @@ fn cache_font_dir() -> PathBuf {
         .join("fonts")
 }
 
-#[cfg(target_os = "linux")]
-fn add_app_font(path: &Path) -> bool {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // Null selects the current default Fontconfig configuration for this process.
-    unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), c_path.as_ptr()) != 0 }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn add_app_font(_path: &Path) -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn bundled_fonts_are_valid_ttf() {
-        assert_eq!(FONTS.len(), 4);
+        assert!(!FONTS.is_empty());
         for (name, bytes) in FONTS {
             assert!(name.ends_with(".ttf"), "{name} should be a .ttf font");
             assert!(bytes.starts_with(&[0x00, 0x01, 0x00, 0x00]), "{name} missing TTF header");
@@ -105,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_replaces_stale_fonts_and_registers() {
+    fn sync_replaces_stale_fonts() {
         let dir = std::env::temp_dir().join(format!("nibrift-fonts-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -115,10 +89,8 @@ mod tests {
         let paths = sync_fonts_to_dir(&dir);
         assert_eq!(paths.len(), FONTS.len());
         assert!(!stale.exists(), "stale font file should be removed");
-        for path in &paths {
-            assert!(path.is_file());
-            #[cfg(target_os = "linux")]
-            assert!(add_app_font(path), "fontconfig should accept {}", path.display());
+        for (name, bytes) in FONTS {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), *bytes);
         }
 
         let _ = fs::remove_dir_all(&dir);

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="dist/icons/128.png" width="112" alt="Nibrift icon: a white pen nib on a rose gradient">
+  <img src="dist/icons/256.png" width="112" alt="Nibrift icon: two liquid-chrome strokes on black">
 </p>
 
 <h1 align="center">Nibrift</h1>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="100%" alt="Demo: a paragraph is selected, Writing Tools opens from the popup, Rewrite produces a new version and Replace puts it in the document">
+  <img src="docs/demo.gif" width="570" alt="The selection popup opens Writing Tools, which rewrites “Thanks for helping me out!” and offers two alternatives.">
 </p>
 
 ## What it does
@@ -24,14 +24,11 @@ Select text in any app and a small popup appears next to the pointer.
 <table>
   <tr><td><b>Copy</b></td><td>Copies the selection.</td></tr>
   <tr><td><b>Fix <em>n</em></b></td><td>Shown only when there are problems. Applies spelling and grammar fixes instantly with <a href="https://github.com/Automattic/harper">Harper</a> (pure Rust, no model). Point at it to see each fix ("shiped → shipped") and click one to apply only that.</td></tr>
-  <tr><td><b>The&nbsp;nib</b></td><td>Opens Writing Tools, with four actions: Rewrite, Rephrase, Casual and Professional.</td></tr>
+  <tr><td><b>The Silver Cut icon</b></td><td>Opens Writing Tools, with four actions: Rewrite, Rephrase, Casual and Professional.</td></tr>
   <tr><td><b>Replace</b></td><td>Pastes the result over your selection, then restores your clipboard.</td></tr>
 </table>
 
 Inside Writing Tools:
-
-- **Proofread / Fix** is instant (Harper) and lists every change in the popup so you can apply all
-  or pick individual fixes.
 - **Rewrite**, **Rephrase**, **Casual** and **Professional** run on a local LLM (llama.cpp, embedded). A short
   sentence gets up to two different options to pick from. A paragraph, or anything over 25 words,
   gets one rewrite, so it arrives quickly.
@@ -47,17 +44,20 @@ one-time model download.
 
 ## Screenshots
 
-<table>
-  <tr><th>Popup</th><th>Proofread</th></tr>
-  <tr><td align="center"><img src="docs/screenshots/popup.png" alt="Nibrift popup: a pill-shaped bar with Copy, Fix with a count of 3, and the nib button"></td><td align="center"><img src="docs/screenshots/writing-tools.png" alt="Writing Tools panel with Proofread, Rewrite, Casual and Professional tabs"></td></tr>
-  <tr><th>Rewrite</th><th>Settings</th></tr>
-  <tr><td align="center"><img src="docs/screenshots/rewrite.png" alt="Writing Tools on the Rewrite tab with three numbered rewrite options and the first one selected"></td><td align="center"><img src="docs/screenshots/settings.png" alt="Nibrift settings window with the popup switch, options per rewrite and the AI model"></td></tr>
-</table>
+| Selection popup | Individual fixes |
+|:---:|:---:|
+| ![Copy, Fix 2 and the Silver Cut button](docs/screenshots/popup.png) | ![Two spelling corrections with individual and Fix all actions](docs/screenshots/fixes.png) |
+
+| Writing Tools | Settings |
+|:---:|:---:|
+| ![Two local rewrite options with Copy and Replace](docs/screenshots/rewrite.png) | ![Settings with the centered Caveat title, popup switch, rewrite count and local model picker](docs/screenshots/settings.png) |
+
+The Settings title uses bundled Caveat Regular: charcoal at rest, soft white on hover. The rest of the interface uses Inter.
 
 ## Footprint
 
 <table>
-  <tr><td><b>Binary</b></td><td>one executable, llama.cpp and Manrope fonts statically bundled</td></tr>
+  <tr><td><b>Binary</b></td><td>one executable, llama.cpp and the Inter and Caveat fonts bundled</td></tr>
   <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB by default (switchable in Settings to any local or Ollama GGUF chat model)</td></tr>
   <tr><td><b>Idle</b></td><td>no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded</td></tr>
   <tr><td><b>RAM</b></td><td>model (about 450 MB more) loads when Writing Tools opens and <b>unloads after 2 idle minutes</b></td></tr>
@@ -66,7 +66,7 @@ one-time model download.
 
 ## Install
 
-Build dependencies: Rust ≥ 1.85, a C/C++ toolchain, CMake, clang (for bindgen), GTK 4 and
+Build dependencies: Rust ≥ 1.85, a C/C++ toolchain, CMake, clang (for bindgen), Pango ≥ 1.56, GTK 4 and
 gtk4-layer-shell development files.
 Runtime: GTK 4, gtk4-layer-shell, `wl-clipboard`, `wtype` (or `ydotool`), `curl`.
 
