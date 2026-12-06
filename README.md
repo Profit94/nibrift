@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="570" alt="The selection popup opens Writing Tools, which rewrites “Thanks for helping me out!” and offers two alternatives.">
+  <img src="docs/demo.gif" width="563" alt="Writing Tools rewrites “Thanks for helping me out!” and shows two alternatives with Copy and Replace actions.">
 </p>
 
 ## What it does
@@ -48,11 +48,13 @@ one-time model download.
 |:---:|:---:|
 | ![Copy, Fix 2 and the Silver Cut button](docs/screenshots/popup.png) | ![Two spelling corrections with individual and Fix all actions](docs/screenshots/fixes.png) |
 
-| Writing Tools | Settings |
-|:---:|:---:|
-| ![Two local rewrite options with Copy and Replace](docs/screenshots/rewrite.png) | ![Settings with the centered title, popup switch, rewrite count and local model picker](docs/screenshots/settings.png) |
+### Writing Tools
 
-The Settings title uses bundled sign-painter vector lettering: charcoal at rest, cool white on hover. The rest of the interface uses Inter.
+![Two local rewrite options with Copy and Replace](docs/screenshots/rewrite.png)
+
+### Settings
+
+![Settings with the handwritten Nibrift title, selection popup switch, rewrite count and local model picker](docs/screenshots/settings.png)
 
 ## Footprint
 
