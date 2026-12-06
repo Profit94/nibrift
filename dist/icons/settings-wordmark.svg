@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="70" viewBox="0 -2 220 70">
+  <g fill="none" stroke="#848484" stroke-linecap="round" stroke-linejoin="round" transform="rotate(-6 106 33)">
+    <!-- Long entry stroke, broad capital and low joined lowercase. -->
+    <g id="sign">
+      <path stroke-width="3.5" d="M6 35 C14 27 33 20 52 13 M20 51 Q31 34 45 13 C46 22 37 43 42 46 C51 42 65 21 80 7 M58 41 L73 30 Q62 46 71 41 L84 32 C99 17 105 6 102 7 Q96 7 80 43 C88 33 98 27 99 32 C99 38 88 44 88 40 Q99 40 109 29 Q115 20 115 25 L111 31 Q119 26 122 29 Q117 35 116 39 Q119 40 134 29 Q124 43 134 38 L147 29 M142 52 C148 35 162 10 169 9 C173 11 160 25 149 32 Q161 28 165 33 M167 36 Q177 19 186 12 M162 26 Q180 22 193 24 M167 36 Q172 42 198 29 M75 24 l2 -3 M136 23 l2 -3"/>
+      <path fill="#848484" stroke="none" d="M18 51 Q28 31 45 13 Q33 35 21 52 Z M27 56 C81 43 153 40 208 43 Q202 46 196 47 L200 45 Q111 44 27 57 Z"/>
+    </g>
+  </g>
+</svg>

@@ -167,13 +167,10 @@ window.nibrift-app .settings-title {
 }
 .home { padding: 12px; }
 .settings-wordmark {
-  font-family: "Caveat", cursive;
-  font-weight: 400;
-  font-size: 2.35em;
-  color: #686868;
+  color: #848484;
   transition: color 150ms ease-out;
 }
-.settings-wordmark:hover { color: #dedede; }
+.settings-wordmark:hover { color: #eaf4ff; }
 .home .rows { background-color: @nb_bg; border: 1px solid @nb_border; }
 .panel button.q.icon image, .home button.q.compact image { -gtk-icon-size: 14px; }
 button.q:focus-visible, button.chip:focus-visible, button.row:focus-visible, switch:focus-visible {

@@ -1,11 +1,10 @@
-//! Registers the bundled interface and wordmark fonts with GTK's Pango font map.
+//! Registers the bundled interface font with GTK's Pango font map.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const FONTS: &[(&str, &[u8])] = &[
     ("Inter-Variable.ttf", include_bytes!("../dist/fonts/Inter-Variable.ttf")),
-    ("Caveat-Variable.ttf", include_bytes!("../dist/fonts/Caveat-Variable.ttf")),
 ];
 
 #[link(name = "pangocairo-1.0")]

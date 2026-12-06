@@ -771,14 +771,7 @@ impl Ui {
             .css_classes(["nibrift-app"])
             .build();
 
-        let heading = gtk::Label::builder()
-            .label("Nibrift")
-            .css_classes(["settings-wordmark"])
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .can_target(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
+        let heading = settings_wordmark();
         // Keep a draggable title area; Escape hides Settings without quitting.
         let header = gtk::WindowHandle::builder()
             .child(&heading)
@@ -1567,24 +1560,21 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires a GTK display"]
-    fn settings_title_renders_in_caveat() {
-        gtk::init().unwrap();
-        load_css();
-        let popup = gtk::Window::new();
-        crate::fonts::register(&popup.pango_context().font_map().unwrap());
-        let title = gtk::Label::new(Some("Nibrift"));
-        title.add_css_class("settings-wordmark");
-        let settings = gtk::Window::builder().css_classes(["nibrift-app"]).child(&title).build();
-        settings.present();
-        let mut runs = title.layout().iter();
-        let mut run = runs.run_readonly().expect("the settings title has visible glyphs");
-        loop {
-            let font = run.item().analysis().font().describe();
-            assert_eq!(font.family().as_deref(), Some("Caveat"));
-            if !runs.next_run() { break; }
-            let Some(next) = runs.run_readonly() else { break };
-            run = next;
+    fn settings_title_has_visible_vector_ink_at_each_scale() {
+        for scale in [1, 2] {
+            let mask = wordmark_mask(scale);
+            let mut ink = gtk::cairo::ImageSurface::create(
+                gtk::cairo::Format::A8, mask.width(), mask.height(),
+            ).unwrap();
+            let cr = gtk::cairo::Context::new(&ink).unwrap();
+            cr.mask_surface(&mask, 0., 0.).unwrap();
+            drop(cr);
+            let stride = ink.stride() as usize;
+            let width = ink.width() as usize;
+            let data = ink.data().unwrap();
+            assert!(data.iter().filter(|&&alpha| alpha > 128).count() > 300 * scale as usize);
+            assert!(data.chunks_exact(stride).all(|row| row[0] == 0 && row[width - 1] == 0));
+            assert!(data[..stride].iter().chain(&data[data.len() - stride..]).all(|&alpha| alpha == 0));
         }
     }
 
@@ -1687,6 +1677,51 @@ mod tests {
 }
 
 // ------------------------------------------------------------------ widgets
+
+const WORDMARK_WIDTH: i32 = 152;
+const WORDMARK_HEIGHT: i32 = 46;
+
+fn wordmark_mask(scale: i32) -> gtk::cairo::ImageSurface {
+    let bytes = glib::Bytes::from_static(include_bytes!("../dist/icons/settings-wordmark.svg"));
+    let stream = gio::MemoryInputStream::from_bytes(&bytes);
+    let pixels = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream, WORDMARK_WIDTH * scale, WORDMARK_HEIGHT * scale, true, gio::Cancellable::NONE,
+    ).expect("valid bundled Settings wordmark");
+    let mask = gtk::cairo::ImageSurface::create(
+        gtk::cairo::Format::A8, pixels.width(), pixels.height(),
+    ).unwrap();
+    let cr = gtk::cairo::Context::new(&mask).unwrap();
+    cr.set_source_pixbuf(&pixels, 0., 0.);
+    cr.paint().unwrap();
+    mask
+}
+
+fn settings_wordmark() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(WORDMARK_WIDTH)
+        .content_height(WORDMARK_HEIGHT)
+        .accessible_role(gtk::AccessibleRole::Heading)
+        .css_classes(["settings-wordmark"])
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    area.update_property(&[gtk::accessible::Property::Label("Nibrift")]);
+    let mut cached = None;
+    area.set_draw_func(move |area, cr, width, height| {
+        let scale = area.scale_factor();
+        if cached.as_ref().map(|(s, _)| *s) != Some(scale) {
+            cached = Some((scale, wordmark_mask(scale)));
+        }
+        let (_, mask) = cached.as_ref().unwrap();
+        let factor = (width as f64 / mask.width() as f64).min(height as f64 / mask.height() as f64);
+        cr.translate((width as f64 - mask.width() as f64 * factor) / 2.,
+                     (height as f64 - mask.height() as f64 * factor) / 2.);
+        cr.scale(factor, factor);
+        cr.set_source_color(&area.color());
+        let _ = cr.mask_surface(mask, 0., 0.);
+    });
+    area
+}
 
 const DARK: &str = "
 @define-color nb_bg #181818;
