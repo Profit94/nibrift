@@ -69,12 +69,15 @@ pub struct Ui {
     /// Extra local GGUF paths added during this session.
     extra_models: RefCell<Vec<PathBuf>>,
     home: RefCell<Option<gtk::ApplicationWindow>>,
+    home_scroll: RefCell<Option<gtk::ScrolledWindow>>,
+    home_model_scroll: RefCell<Option<gtk::ScrolledWindow>>,
     home_model_rows: RefCell<Option<gtk::Box>>,
     home_dl_label: RefCell<Option<gtk::Label>>,
     home_dl_error: RefCell<Option<String>>,
     engine: Engine,
     win: gtk::ApplicationWindow,
     scroller: gtk::ScrolledWindow,
+    fix_scroll: gtk::ScrolledWindow,
     panel: gtk::Box,
     layer: bool,
     stack: gtk::Stack,
@@ -127,7 +130,7 @@ impl Ui {
         let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
         copy_btn.update_property(&[gtk::accessible::Property::Label("Copy selection")]);
         let fix_btn = gtk::Button::builder().label("Fix").css_classes(["q", "fix"]).visible(false).build();
-        let bar_mark = SilverCutMark::new(17);
+        let bar_mark = SilverCutMark::new(16);
         let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "mark-button"]).build();
         ai_btn.update_property(&[gtk::accessible::Property::Label("Writing Tools")]);
         let bar = hbox(2);
@@ -266,8 +269,6 @@ impl Ui {
         let opts: Vec<OptRow> = (0..MAX_OPTIONS)
             .map(|i| {
                 let badge = option_badge(i + 1);
-                // Lines the number up with the first line of the text beside it.
-                badge.set_margin_top(2);
                 let text = gtk::Label::builder()
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
@@ -373,6 +374,8 @@ impl Ui {
             model_path,
             extra_models,
             home: RefCell::new(None),
+            home_scroll: RefCell::new(None),
+            home_model_scroll: RefCell::new(None),
             home_model_rows: RefCell::new(None),
             home_dl_label: RefCell::new(None),
             home_dl_error: RefCell::new(None),
@@ -380,6 +383,7 @@ impl Ui {
             engine,
             win,
             scroller,
+            fix_scroll,
             panel,
             layer,
             stack,
@@ -683,6 +687,10 @@ impl Ui {
         self.st.borrow_mut().hide_after_busy = false;
         self.fix_card.set_visible(false);
         self.copy2_btn.set_label("Copy");
+        if !self.layer {
+            let (mw, mh) = self.monitor_size(Some(&self.win));
+            self.apply_panel_bounds(mw, mh, mh - 48);
+        }
         self.stack.set_visible_child_name("panel");
         self.cancel_hide();
         self.run(Action::Rewrite);
@@ -750,6 +758,7 @@ impl Ui {
             let window = self.build_home();
             *self.home.borrow_mut() = Some(window);
         }
+        self.apply_home_bounds(None);
         self.refresh_home_models();
         if let Some(window) = self.home.borrow().as_ref() {
             window.present();
@@ -757,21 +766,65 @@ impl Ui {
         }
     }
 
+    fn monitor_size(&self, window: Option<&gtk::ApplicationWindow>) -> (i32, i32) {
+        if let Some(m) = window
+            .and_then(|w| w.surface())
+            .and_then(|s| s.display().monitor_at_surface(&s))
+        {
+            let g = m.geometry();
+            return (g.width(), g.height());
+        }
+        if self.layer {
+            if let Some(a) = desktop::pointer_anchor() {
+                if let Some(m) = a.monitor {
+                    return m.logical_size();
+                }
+            }
+        }
+        let fallback = self.win.surface()
+            .and_then(|s| s.display().monitor_at_surface(&s))
+            .or_else(|| gdk::Display::default()?.monitors().item(0)?.downcast::<gdk::Monitor>().ok());
+        fallback.map_or((PANEL_W, 600), |m| {
+            let g = m.geometry();
+            (g.width(), g.height())
+        })
+    }
+
+    fn apply_home_bounds(&self, monitor: Option<&gdk::Monitor>) {
+        let Some(window) = self.home.borrow().clone() else { return };
+        let (mw, mh) = match monitor {
+            Some(m) => {
+                let g = m.geometry();
+                (g.width(), g.height())
+            }
+            None => self.monitor_size(Some(&window)),
+        };
+        let (w, view_h, model_h) = home_bounds(mw, mh);
+        if !window.is_visible() {
+            window.set_default_size(w, -1);
+        }
+        if let Some(scroll) = self.home_scroll.borrow().as_ref() {
+            scroll.set_max_content_height(view_h);
+        }
+        if let Some(model_scroll) = self.home_model_scroll.borrow().as_ref() {
+            model_scroll.set_max_content_height(model_h);
+        }
+    }
+
     fn build_home(self: &Rc<Self>) -> gtk::ApplicationWindow {
         let app = self.win.application().expect("popup belongs to the application");
-        let monitor = self.win.surface().and_then(|s| s.display().monitor_at_surface(&s))
-            .or_else(|| gdk::Display::default()?.monitors().item(0)?.downcast::<gdk::Monitor>().ok());
-        let geometry = monitor.map(|m| m.geometry());
+        let (mw, mh) = self.monitor_size(None);
+        let (default_w, view_max_h, model_max_h) = home_bounds(mw, mh);
         let window = gtk::ApplicationWindow::builder()
             .application(&app)
             .title("Nibrift")
-            .default_width(geometry.map_or(404, |g| (g.width() - 24).clamp(1, 404)))
+            .default_width(default_w)
             .resizable(true)
             .hide_on_close(true) // closing the window must not stop the service
             .css_classes(["nibrift-app"])
             .build();
 
-        let heading = settings_wordmark();
+        let heading = settings_header();
         // Keep a draggable title area; Escape hides Settings without quitting.
         let header = gtk::WindowHandle::builder()
             .child(&heading)
@@ -898,9 +951,10 @@ impl Ui {
         let model_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(184)
+            .max_content_height(model_max_h)
             .child(&model_list)
             .build();
+        *self.home_model_scroll.borrow_mut() = Some(model_scroll.clone());
         let model_group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
         model_group.append(&model_head);
         model_group.append(&model_scroll);
@@ -916,6 +970,7 @@ impl Ui {
             .label("Esc to hide settings.")
             .xalign(0.0)
             .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["status"])
             .build();
         let footer = hbox(8);
@@ -933,9 +988,21 @@ impl Ui {
         body.append(&model_group);
         body.append(&footer);
         let viewport = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never)
-            .max_content_height(geometry.map_or(600, |g| (g.height() - 100).max(1)))
+            .max_content_height(view_max_h)
             .propagate_natural_height(true).child(&body).build();
+        *self.home_scroll.borrow_mut() = Some(viewport.clone());
         window.set_child(Some(&viewport));
+
+        let ui_ref = Rc::downgrade(self);
+        window.connect_realize(move |w| {
+            let Some(surface) = w.surface() else { return };
+            let ui_ref = ui_ref.clone();
+            surface.connect_enter_monitor(move |_, monitor| {
+                if let Some(ui) = ui_ref.upgrade() {
+                    ui.apply_home_bounds(Some(monitor));
+                }
+            });
+        });
 
         let keys = gtk::EventControllerKey::new();
         let target = window.downgrade();
@@ -1018,9 +1085,15 @@ impl Ui {
             } else {
                 models::format_size(m.bytes)
             };
-            let meta = gtk::Label::builder().label(&meta_text).xalign(0.0).css_classes(["status"]).build();
+            let meta = gtk::Label::builder()
+                .label(&meta_text)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["status"])
+                .build();
             let details = gtk::Box::new(gtk::Orientation::Vertical, 2);
             details.set_valign(gtk::Align::Center);
+            details.set_hexpand(true);
             details.append(&name);
             details.append(&meta);
             let inner = hbox(10);
@@ -1457,6 +1530,15 @@ impl Ui {
         }
     }
 
+    fn apply_panel_bounds(&self, mw: i32, mh: i32, avail_h: i32) -> i32 {
+        let width = PANEL_W.min((mw - 12).max(1));
+        self.panel.set_width_request(width);
+        self.fix_card.set_width_request(FIX_LIST_W.min(width));
+        self.scroller.set_max_content_height(result_height(mh, avail_h));
+        self.fix_scroll.set_max_content_height(fix_list_height(mh, avail_h));
+        width
+    }
+
     /// Positions the popup just below the pointer (or above it near the
     /// bottom edge) on whichever monitor the pointer is on.
     fn place(&self) {
@@ -1466,10 +1548,7 @@ impl Ui {
             .map(|m| m.geometry());
         let (mw, mh) = anchor.as_ref().and_then(|a| a.monitor.as_ref()).map(|m| m.logical_size())
             .or_else(|| geometry.map(|g| (g.width(), g.height()))).unwrap_or((PANEL_W, 600));
-        let width = PANEL_W.min((mw - 12).max(1));
-        self.panel.set_width_request(width);
-        self.fix_card.set_width_request(FIX_LIST_W.min(width));
-        self.scroller.set_max_content_height(result_height(mh, mh - 48));
+        let width = self.apply_panel_bounds(mw, mh, mh - 48);
         if !self.layer { return; }
         let win = &self.win;
         for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
@@ -1479,7 +1558,7 @@ impl Ui {
         let Some(a) = anchor else {
             // No pointer position on this compositor: top-centre of the output.
             win.set_anchor(Edge::Top, true);
-            win.set_margin(Edge::Top, 48);
+            win.set_margin(Edge::Top, 48.min((mh - 120).max(0)));
             return;
         };
         if let Some(m) = a.monitor.as_ref().and_then(|m| gdk_monitor(&m.name)) {
@@ -1489,8 +1568,8 @@ impl Ui {
         win.set_margin(Edge::Left, (a.x - 10).clamp(0, (mw - width).max(0)));
         // Flip above only when space below is insufficient and there is more room above.
         let above = a.y + GAP + PANEL_H > mh && a.y > mh - a.y;
-        let avail_h = if above { (a.y - GAP).max(160) } else { (mh - a.y - GAP).max(160) };
-        self.scroller.set_max_content_height(result_height(mh, avail_h));
+        let avail_h = if above { (a.y - GAP).max(120) } else { (mh - a.y - GAP).max(120) };
+        self.apply_panel_bounds(mw, mh, avail_h);
         // The fix list opens away from the pointer, so the bar stays where it
         // is: growing the other way would slide the list under the pointer and
         // a click meant for Fix would apply a single fix instead.
@@ -1503,10 +1582,10 @@ impl Ui {
         }
         if above {
             win.set_anchor(Edge::Bottom, true);
-            win.set_margin(Edge::Bottom, (mh - a.y + GAP).clamp(0, (mh - 160).max(0)));
+            win.set_margin(Edge::Bottom, (mh - a.y + GAP).clamp(0, (mh - 120).max(0)));
         } else {
             win.set_anchor(Edge::Top, true);
-            win.set_margin(Edge::Top, (a.y + GAP).clamp(0, (mh - 160).max(0)));
+            win.set_margin(Edge::Top, (a.y + GAP).clamp(0, (mh - 120).max(0)));
         }
     }
 }
@@ -1515,6 +1594,17 @@ impl Ui {
 // more of a tall screen. Both values are GTK logical pixels.
 fn result_height(screen: i32, available: i32) -> i32 {
     (screen / 2).min(540).min(available - 154).max(1)
+}
+
+fn fix_list_height(screen: i32, available: i32) -> i32 {
+    (available - 92).clamp(44, 216).min((screen / 2).max(44))
+}
+
+fn home_bounds(screen_w: i32, screen_h: i32) -> (i32, i32, i32) {
+    let width = (screen_w - 24).clamp(1, 404);
+    let view_max_h = (screen_h - 100).max(1);
+    let model_max_h = 184.min((screen_h - 260).max(88));
+    (width, view_max_h, model_max_h)
 }
 
 // --------------------------------------------------------------- terminals
@@ -1560,19 +1650,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_title_has_visible_vector_ink_at_each_scale() {
+    fn robot_eyes_have_visible_ink_at_each_scale() {
+        let white = gdk::RGBA::new(1., 1., 1., 1.);
         for scale in [1, 2] {
-            let mask = wordmark_mask(scale);
+            let side = 16 * scale;
             let mut ink = gtk::cairo::ImageSurface::create(
-                gtk::cairo::Format::A8, mask.width(), mask.height(),
+                gtk::cairo::Format::A8, side, side,
             ).unwrap();
             let cr = gtk::cairo::Context::new(&ink).unwrap();
-            cr.mask_surface(&mask, 0., 0.).unwrap();
+            draw_robot_eyes(&cr, 0., 0., f64::from(scale), 250., &white);
             drop(cr);
             let stride = ink.stride() as usize;
             let width = ink.width() as usize;
             let data = ink.data().unwrap();
-            assert!(data.iter().filter(|&&alpha| alpha > 128).count() > 300 * scale as usize);
+            assert!(data.iter().filter(|&&alpha| alpha > 128).count() > 60 * scale as usize);
             assert!(data.chunks_exact(stride).all(|row| row[0] == 0 && row[width - 1] == 0));
             assert!(data[..stride].iter().chain(&data[data.len() - stride..]).all(|&alpha| alpha == 0));
         }
@@ -1652,10 +1743,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a GTK display (Broadway is sufficient)"]
+    fn settings_header_eyes_blink_and_stop_on_unmap() {
+        gtk::init().unwrap();
+        let app = gtk::Application::builder().application_id("io.github.nibrift.SettingsHeaderTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let ui = Ui::new(&app, Config::default());
+        ui.open_home();
+        let home = ui.home.borrow().clone().unwrap();
+        let titlebar = home.titlebar().unwrap().downcast::<gtk::WindowHandle>().unwrap();
+        let heading = titlebar.child().unwrap().downcast::<gtk::DrawingArea>().unwrap();
+        assert!(heading.has_css_class("settings-wordmark"));
+        assert_eq!(heading.accessible_role(), gtk::AccessibleRole::Heading);
+        for word in ["Nib", "ft"] {
+            let mut runs = heading.create_pango_layout(Some(word)).iter();
+            let run = runs.run_readonly().expect("settings wordmark has visible glyphs");
+            assert_eq!(run.item().analysis().font().describe().family().as_deref(), Some("Kode Mono"));
+        }
+        let mut ui_runs = home.create_pango_layout(Some("Popup")).iter();
+        let ui_run = ui_runs.run_readonly().expect("settings UI has visible glyphs");
+        assert_eq!(ui_run.item().analysis().font().describe().family().as_deref(), Some("Inter"));
+        heading.settings().set_gtk_enable_animations(true);
+
+        let wait_lid = |closed| {
+            let ctx = glib::MainContext::default();
+            let until = Instant::now() + Duration::from_secs(4);
+            while heading.has_css_class("blink") != closed && Instant::now() < until {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(heading.is_mapped());
+            assert_eq!(heading.has_css_class("blink"), closed);
+        };
+        wait_lid(true);
+        wait_lid(false);
+        // Verify hover tint shifts from rest color to #eaf4ff.
+        heading.settings().set_gtk_enable_animations(false);
+        let rest_color = heading.color();
+        heading.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+        let hover_color = heading.color();
+        assert_ne!(rest_color, hover_color);
+        heading.unset_state_flags(gtk::StateFlags::PRELIGHT);
+        home.set_visible(false);
+        assert!(!heading.is_mapped());
+        assert!(!heading.has_css_class("blink"));
+        home.close();
+        ui.win.close();
+    }
+
+    #[test]
     fn results_fit_short_and_tall_outputs() {
         assert_eq!(result_height(480, 240), 86);
         assert_eq!(result_height(1080, 900), 540);
         assert_eq!(result_height(720, 150), 1);
+    }
+
+    #[test]
+    fn fix_list_and_home_bounds_scale_across_resolutions() {
+        assert_eq!(fix_list_height(1080, 600), 216);
+        assert_eq!(fix_list_height(480, 226), 134);
+        assert_eq!(fix_list_height(360, 140), 48);
+
+        assert_eq!(home_bounds(1920, 1080), (404, 980, 184));
+        assert_eq!(home_bounds(853, 480), (404, 380, 184));
+        assert_eq!(home_bounds(360, 380), (336, 280, 120));
+    }
+
+    #[test]
+    fn snap_aligns_to_device_pixel_grid() {
+        assert_eq!(snap(24.34, 1.0), 24.0);
+        assert_eq!(snap(24.34, 2.0), 24.5);
     }
 
     #[test]
@@ -1678,25 +1836,13 @@ mod tests {
 
 // ------------------------------------------------------------------ widgets
 
-const WORDMARK_WIDTH: i32 = 152;
-const WORDMARK_HEIGHT: i32 = 46;
+const WORDMARK_WIDTH: i32 = 160;
+const WORDMARK_HEIGHT: i32 = 34;
 
-fn wordmark_mask(scale: i32) -> gtk::cairo::ImageSurface {
-    let bytes = glib::Bytes::from_static(include_bytes!("../dist/icons/settings-wordmark.svg"));
-    let stream = gio::MemoryInputStream::from_bytes(&bytes);
-    let pixels = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-        &stream, WORDMARK_WIDTH * scale, WORDMARK_HEIGHT * scale, true, gio::Cancellable::NONE,
-    ).expect("valid bundled Settings wordmark");
-    let mask = gtk::cairo::ImageSurface::create(
-        gtk::cairo::Format::A8, pixels.width(), pixels.height(),
-    ).unwrap();
-    let cr = gtk::cairo::Context::new(&mask).unwrap();
-    cr.set_source_pixbuf(&pixels, 0., 0.);
-    cr.paint().unwrap();
-    mask
-}
-
-fn settings_wordmark() -> gtk::DrawingArea {
+/// Centered Settings header: "Nib [👀] ft" rendered with the bundled Kode Mono
+/// font (square corners, ROND=0), inline blinking block eyes aligned to the
+/// cap-height/baseline, and smooth hover tint.
+fn settings_header() -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(WORDMARK_WIDTH)
         .content_height(WORDMARK_HEIGHT)
@@ -1706,19 +1852,92 @@ fn settings_wordmark() -> gtk::DrawingArea {
         .valign(gtk::Align::Center)
         .build();
     area.update_property(&[gtk::accessible::Property::Label("Nibrift")]);
-    let mut cached = None;
+    let blink_ms = Rc::new(Cell::new(250.0));
+    let pose = blink_ms.clone();
     area.set_draw_func(move |area, cr, width, height| {
-        let scale = area.scale_factor();
-        if cached.as_ref().map(|(s, _)| *s) != Some(scale) {
-            cached = Some((scale, wordmark_mask(scale)));
+        if width <= 0 || height <= 0 { return; }
+        let scale = f64::from(gtk::pango::SCALE);
+        let probe = area.create_pango_layout(Some("N"));
+        let (cap_ink, _) = probe.extents();
+        let cap_base = f64::from(probe.baseline()) / scale;
+        let cap_h = (cap_base - f64::from(cap_ink.y()) / scale).max(9.0);
+        let unit = cap_h / 9.0;
+
+        let left = area.create_pango_layout(Some("Nib"));
+        let (l_ink, _) = left.extents();
+        let l_base = f64::from(left.baseline()) / scale;
+        let l_x = f64::from(l_ink.x()) / scale;
+        let l_w = f64::from(l_ink.width()) / scale;
+
+        let right = area.create_pango_layout(Some("ft"));
+        let (r_ink, _) = right.extents();
+        let r_base = f64::from(right.baseline()) / scale;
+        let r_x = f64::from(r_ink.x()) / scale;
+        let r_w = f64::from(r_ink.width()) / scale;
+
+        let dev_scale = f64::from(area.scale_factor().max(1));
+        let eye_w = 14.0 * unit;
+        let gap = 1.6 * unit;
+        let total_w = l_w + gap + eye_w + gap + r_w;
+        let x_start = snap((f64::from(width) - total_w) / 2.0, dev_scale);
+        let y_base = snap((f64::from(height) + cap_h) / 2.0, dev_scale);
+
+        let c = area.color();
+        cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), c.alpha().into());
+        cr.move_to(snap(x_start - l_x, dev_scale), snap(y_base - l_base, dev_scale));
+        crate::fonts::show_layout(cr, &left);
+
+        draw_robot_eyes(
+            cr,
+            snap(x_start + l_w + gap - unit, dev_scale),
+            snap(y_base - 12.0 * unit, dev_scale),
+            unit,
+            pose.get(),
+            &c,
+        );
+
+        cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), c.alpha().into());
+        cr.move_to(snap(x_start + l_w + gap + eye_w + gap - r_x, dev_scale), snap(y_base - r_base, dev_scale));
+        crate::fonts::show_layout(cr, &right);
+    });
+    attach_blink_loop(&area, &blink_ms);
+
+    // Repaint through the CSS color transition when hovering over or leaving the wordmark.
+    let hover_tick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::new(RefCell::new(None));
+    let trigger_hover_redraw = {
+        let area_ref = area.downgrade();
+        let tick = hover_tick.clone();
+        move || {
+            let Some(area) = area_ref.upgrade() else { return };
+            if let Some(id) = tick.borrow_mut().take() { id.remove(); }
+            if !area.settings().is_gtk_enable_animations() {
+                area.queue_draw();
+                return;
+            }
+            let start = Cell::new(None);
+            let tick_ref = tick.clone();
+            let id = area.add_tick_callback(move |w, clock| {
+                let now = clock.frame_time();
+                let from = start.get().unwrap_or(now);
+                start.set(Some(from));
+                w.queue_draw();
+                if now - from >= 180_000 {
+                    tick_ref.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+            tick.replace(Some(id));
         }
-        let (_, mask) = cached.as_ref().unwrap();
-        let factor = (width as f64 / mask.width() as f64).min(height as f64 / mask.height() as f64);
-        cr.translate((width as f64 - mask.width() as f64 * factor) / 2.,
-                     (height as f64 - mask.height() as f64 * factor) / 2.);
-        cr.scale(factor, factor);
-        cr.set_source_color(&area.color());
-        let _ = cr.mask_surface(mask, 0., 0.);
+    };
+    let motion = gtk::EventControllerMotion::new();
+    let on_enter = trigger_hover_redraw.clone();
+    motion.connect_enter(move |_, _, _| on_enter());
+    let on_leave = trigger_hover_redraw;
+    motion.connect_leave(move |_| on_leave());
+    area.add_controller(motion);
+    area.connect_unmap(move |_| {
+        if let Some(id) = hover_tick.borrow_mut().take() { id.remove(); }
     });
     area
 }
@@ -1768,11 +1987,18 @@ fn gdk_monitor(connector: &str) -> Option<gdk::Monitor> {
 }
 
 fn home_row(title: &str, hint: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let label = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).build();
+    let label = gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .build();
     let row = hbox(12);
     row.add_css_class("home-row");
-    let copy = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    let copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
     copy.set_valign(gtk::Align::Center);
+    copy.set_hexpand(true);
     copy.append(&label);
     copy.append(&gtk::Label::builder().label(hint).xalign(0.0).wrap(true).css_classes(["status"]).build());
     row.append(&copy);
@@ -1853,50 +2079,52 @@ fn writing(slot: usize, n: usize) -> String {
     if n <= 1 { String::new() } else { format!("{} / {n}", slot + 1) }
 }
 
-/// Swap in place so the header title and close button never shift.
-fn generation_mark() -> gtk::Stack {
-    let mark = gtk::Stack::builder().halign(gtk::Align::Start).valign(gtk::Align::Center)
-        .transition_type(gtk::StackTransitionType::None).build();
-    mark.add_named(&SilverCutMark::new(16).area, Some("idle"));
-    let busy = gtk::DrawingArea::builder().content_width(16).content_height(16)
-        .accessible_role(gtk::AccessibleRole::Img).build();
-    busy.update_property(&[gtk::accessible::Property::Label("Generating rewrite")]);
-    let blink_ms = Rc::new(Cell::new(250.0));
-    let pose = blink_ms.clone();
-    busy.set_draw_func(move |eye, cr, width, height| {
-        let side = width.min(height);
-        if side <= 0 { return; }
-        cr.translate(f64::from((width - side) / 2), f64::from((height - side) / 2));
-        let scale = f64::from(side) / 16.0;
-        cr.scale(scale, scale);
-        // Keep the block edges solid when the drawing surface uses a fractional scale.
-        cr.set_antialias(gtk::cairo::Antialias::None);
-        let c = eye.color();
-        cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), c.alpha().into());
-        cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
-        // A tall lens and a squat one share a gaze, but the small lid lags behind.
-        for (x, width, height, lag) in [(1., 5., 9., 0.), (8., 7., 6., 18.)] {
-            let t: f64 = pose.get() - lag;
-            let open = if t < 70. { 1. - t / 70. } else { (t - 92.) / 140. }.clamp(0., 1.);
-            let eased = open * open * (3. - 2. * open);
-            let lid_top = 11. - (height - 1.) * eased;
-            cr.rectangle(x, lid_top, width, 12. - lid_top);
-            // The lid covers the stationary pupil as it descends.
-            let pupil_top = lid_top.max(9.);
-            if pupil_top < 11. {
-                cr.rectangle(x + 2., pupil_top, 2., 11. - pupil_top);
-            }
+/// Draws the asymmetric blinking block robot eyes with bottom-aligned
+/// baseline and stationary 2x2 pupil cutouts.
+fn draw_robot_eyes(
+    cr: &gtk::cairo::Context,
+    x0: f64,
+    y0: f64,
+    unit: f64,
+    pose_ms: f64,
+    color: &gdk::RGBA,
+) {
+    let _ = cr.save();
+    cr.translate(x0, y0);
+    cr.scale(unit, unit);
+    // Keep the block edges solid when the drawing surface uses a fractional scale.
+    cr.set_antialias(gtk::cairo::Antialias::None);
+    cr.set_source_rgba(color.red().into(), color.green().into(), color.blue().into(), color.alpha().into());
+    cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+    // A tall lens and a squat one share a gaze, but the small lid lags behind.
+    for (x, width, height, lag) in [(1., 5., 9., 0.), (8., 7., 6., 18.)] {
+        let t: f64 = pose_ms - lag;
+        let open = if t < 70. { 1. - t / 70. } else { (t - 92.) / 140. }.clamp(0., 1.);
+        let eased = open * open * (3. - 2. * open);
+        let lid_top = 11. - (height - 1.) * eased;
+        cr.rectangle(x, lid_top, width, 12. - lid_top);
+        // The lid covers the stationary pupil as it descends.
+        let pupil_top = lid_top.max(9.);
+        if pupil_top < 11. {
+            cr.rectangle(x + 2., pupil_top, 2., 11. - pupil_top);
         }
-        let _ = cr.fill();
-    });
+    }
+    let _ = cr.fill();
+    let _ = cr.restore();
+}
+
+/// Drives the calm periodic blink cadence while `area` is mapped and stops
+/// cleanly on unmap or when system animations are disabled.
+fn attach_blink_loop(area: &gtk::DrawingArea, blink_ms: &Rc<Cell<f64>>) {
     let task = Rc::new(RefCell::new(None));
     let running = task.clone();
-    busy.connect_map(move |eye| {
-        blink_ms.set(250.);
+    let pose = blink_ms.clone();
+    area.connect_map(move |eye| {
+        pose.set(250.);
         eye.remove_css_class("blink");
         if !eye.settings().is_gtk_enable_animations() { return; }
         let weak = eye.downgrade();
-        let blink_ms = blink_ms.clone();
+        let pose = pose.clone();
         *running.borrow_mut() = Some(glib::spawn_future_local(async move {
             loop {
                 // Blink independently of token arrivals, even between options.
@@ -1909,7 +2137,7 @@ fn generation_mark() -> gtk::Stack {
                         let t = if eye.settings().is_gtk_enable_animations() {
                             start.elapsed().as_secs_f64() * 1000.
                         } else { 250. };
-                        blink_ms.set(t);
+                        pose.set(t);
                         set_class(&eye, "blink", (70.0..92.0).contains(&t));
                         eye.queue_draw();
                         if t >= 250. { break; }
@@ -1919,11 +2147,49 @@ fn generation_mark() -> gtk::Stack {
             }
         }));
     });
-    busy.connect_unmap(move |eye| {
+    area.connect_unmap(move |eye| {
         if let Some(task) = task.borrow_mut().take() { task.abort(); }
         eye.remove_css_class("blink");
     });
-    mark.add_named(&busy, Some("busy"));
+}
+
+/// Animated blinking block robot eyes; pauses when unmapped or when
+/// system animations are disabled.
+fn robot_eyes(size: i32, accessible_label: Option<&str>) -> gtk::DrawingArea {
+    let role = if accessible_label.is_some() {
+        gtk::AccessibleRole::Img
+    } else {
+        gtk::AccessibleRole::Presentation
+    };
+    let eyes = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(role)
+        .build();
+    if let Some(label) = accessible_label {
+        eyes.update_property(&[gtk::accessible::Property::Label(label)]);
+    }
+    let blink_ms = Rc::new(Cell::new(250.0));
+    let pose = blink_ms.clone();
+    eyes.set_draw_func(move |eye, cr, width, height| {
+        let side = width.min(height);
+        if side <= 0 { return; }
+        let x0 = f64::from((width - side) / 2);
+        let y0 = f64::from((height - side) / 2);
+        draw_robot_eyes(cr, x0, y0, f64::from(side) / 16.0, pose.get(), &eye.color());
+    });
+    attach_blink_loop(&eyes, &blink_ms);
+    eyes
+}
+
+/// Swap in place so the header title and close button never shift.
+fn generation_mark() -> gtk::Stack {
+    let mark = gtk::Stack::builder().halign(gtk::Align::Start).valign(gtk::Align::Center)
+        .transition_type(gtk::StackTransitionType::None).build();
+    mark.add_named(&SilverCutMark::new(16).area, Some("idle"));
+    mark.add_named(&robot_eyes(16, Some("Generating rewrite")), Some("busy"));
     mark
 }
 
@@ -2023,6 +2289,10 @@ fn doodle(glyph: Glyph, size: i32) -> gtk::DrawingArea {
     da
 }
 
+fn snap(value: f64, scale: f64) -> f64 {
+    (value * scale).round() / scale
+}
+
 /// A number in a small disc. A label centres the font's line box, which leaves
 /// digits off-centre with many fonts, so this centres the glyph ink bounds
 /// using the active Pango font description.
@@ -2043,9 +2313,10 @@ fn option_badge(number: usize) -> gtk::DrawingArea {
         let ih = ink.height() as f64 / scale;
         let ix = ink.x() as f64 / scale;
         let iy = ink.y() as f64 / scale;
+        let dev_scale = f64::from(da.scale_factor().max(1));
         let c = da.color();
         cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
-        cr.move_to((w as f64 - iw) / 2.0 - ix, (h as f64 - ih) / 2.0 - iy);
+        cr.move_to(snap((w as f64 - iw) / 2.0 - ix, dev_scale), snap((h as f64 - ih) / 2.0 - iy, dev_scale));
         crate::fonts::show_layout(cr, &layout);
     });
     area

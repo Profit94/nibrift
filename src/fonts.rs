@@ -1,15 +1,47 @@
-//! Registers the bundled interface font with GTK's Pango font map.
+//! Registers the bundled interface and wordmark fonts with GTK's Pango font map.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 const FONTS: &[(&str, &[u8])] = &[
     ("Inter-Variable.ttf", include_bytes!("../dist/fonts/Inter-Variable.ttf")),
+    ("KodeMono-Variable.ttf", include_bytes!("../dist/fonts/KodeMono-Variable.ttf")),
 ];
+
+// Keep explicit bundled font requests ahead of user Fontconfig rules that
+// prepend a default font whenever a generic family (e.g. via 48-guessfamily.conf) appears.
+const FONTCONFIG_PRIORITY: &std::ffi::CStr = c"<?xml version=\"1.0\"?>
+<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">
+<fontconfig>
+  <match target=\"pattern\">
+    <test name=\"family\" qual=\"any\"><string>Kode Mono</string></test>
+    <edit name=\"family\" mode=\"prepend_first\" binding=\"strong\"><string>Kode Mono</string></edit>
+  </match>
+  <match target=\"pattern\">
+    <test name=\"family\" qual=\"any\"><string>Inter</string></test>
+    <edit name=\"family\" mode=\"prepend_first\" binding=\"strong\"><string>Inter</string></edit>
+  </match>
+</fontconfig>";
 
 #[link(name = "pangocairo-1.0")]
 unsafe extern "C" {
     fn pango_cairo_show_layout(cr: *mut std::ffi::c_void, layout: *mut gtk::pango::ffi::PangoLayout);
+}
+
+#[link(name = "fontconfig")]
+unsafe extern "C" {
+    fn FcConfigGetCurrent() -> *mut std::ffi::c_void;
+    fn FcConfigParseAndLoadFromMemory(
+        config: *mut std::ffi::c_void,
+        buffer: *const std::ffi::c_char,
+        complain: std::ffi::c_int,
+    ) -> std::ffi::c_int;
+}
+
+#[link(name = "pangoft2-1.0")]
+unsafe extern "C" {
+    fn pango_fc_font_map_get_config(fcfontmap: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 }
 
 /// Renders a Pango layout onto a Cairo context using the widget's resolved CSS
@@ -25,7 +57,17 @@ pub fn show_layout(cr: &gtk::cairo::Context, layout: &gtk::pango::Layout) {
 /// Writes the bundled fonts to Nibrift's cache directory if needed and registers
 /// them on the font map GTK uses to draw labels.
 pub fn register(font_map: &pango::FontMap) {
+    use gtk::glib::translate::ToGlibPtr;
     use pango::prelude::FontMapExt;
+    static INIT: Once = Once::new();
+    INIT.call_once(|| unsafe {
+        let fm_ptr: *mut pango::ffi::PangoFontMap = font_map.to_glib_none().0;
+        let fc_cfg = pango_fc_font_map_get_config(fm_ptr.cast());
+        let target = if fc_cfg.is_null() { FcConfigGetCurrent() } else { fc_cfg };
+        if !target.is_null() {
+            FcConfigParseAndLoadFromMemory(target, FONTCONFIG_PRIORITY.as_ptr(), 1);
+        }
+    });
     for path in sync_fonts_to_dir(&cache_font_dir()) {
         if let Err(error) = font_map.add_font_file(&path) {
             eprintln!("nibrift: could not load {}: {error}", path.display());

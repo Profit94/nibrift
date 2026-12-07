@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="dist/icons/256.png" width="112" alt="Nibrift icon: two liquid-chrome strokes on black">
+  <img src="dist/icons/256.png" width="112" alt="Nibrift icon: pixel isometric prism in charcoal, graphite and mild white">
 </p>
 
 <h1 align="center">Nibrift</h1>
@@ -24,7 +24,7 @@ Select text in any app and a small popup appears next to the pointer.
 <table>
   <tr><td><b>Copy</b></td><td>Copies the selection.</td></tr>
   <tr><td><b>Fix <em>n</em></b></td><td>Shown only when there are problems. Applies spelling and grammar fixes instantly with <a href="https://github.com/Automattic/harper">Harper</a> (pure Rust, no model). Point at it to see each fix ("shiped → shipped") and click one to apply only that.</td></tr>
-  <tr><td><b>The Silver Cut icon</b></td><td>Opens Writing Tools, with four actions: Rewrite, Rephrase, Casual and Professional.</td></tr>
+  <tr><td><b>The Nibrift icon</b></td><td>Opens Writing Tools, with four actions: Rewrite, Rephrase, Casual and Professional.</td></tr>
   <tr><td><b>Replace</b></td><td>Pastes the result over your selection, then restores your clipboard.</td></tr>
 </table>
 
@@ -46,7 +46,7 @@ one-time model download.
 
 | Selection popup | Individual fixes |
 |:---:|:---:|
-| ![Copy, Fix 2 and the Silver Cut button](docs/screenshots/popup.png) | ![Two spelling corrections with individual and Fix all actions](docs/screenshots/fixes.png) |
+| ![Copy, Fix 2 and the Writing Tools button](docs/screenshots/popup.png) | ![Two spelling corrections with individual and Fix all actions](docs/screenshots/fixes.png) |
 
 ### Writing Tools
 
@@ -54,12 +54,12 @@ one-time model download.
 
 ### Settings
 
-![Settings with the handwritten Nibrift title, selection popup switch, rewrite count and local model picker](docs/screenshots/settings.png)
+![Settings with the Nibrift Kode Mono heading, selection popup switch, rewrite count and local model picker](docs/screenshots/settings.png)
 
 ## Footprint
 
 <table>
-  <tr><td><b>Binary</b></td><td>one executable, llama.cpp, Inter and the vector wordmark bundled</td></tr>
+  <tr><td><b>Binary</b></td><td>one executable, llama.cpp, Inter, Kode Mono and the icon bundled</td></tr>
   <tr><td><b>Model</b></td><td>Qwen3-0.6B Q4_K_M, 397 MB by default (switchable in Settings to any local or Ollama GGUF chat model)</td></tr>
   <tr><td><b>Idle</b></td><td>no polling: blocks on the compositor's selection events; about 210 MB RAM with Harper loaded</td></tr>
   <tr><td><b>RAM</b></td><td>model (about 450 MB more) loads when Writing Tools opens and <b>unloads after 2 idle minutes</b></td></tr>

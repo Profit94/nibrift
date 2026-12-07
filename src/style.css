@@ -71,6 +71,7 @@ button.q:disabled { color: @nb_disabled; }
   border-radius: 9px;
   font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   background-color: @nb_badge;
   color: @nb_fg;
 }
@@ -102,7 +103,7 @@ button.chip:hover { background-color: @nb_hover; }
 button.chip:active { transform: scale(0.98); }
 button.chip.active { background-color: @nb_selected; border-color: @nb_border; color: @nb_title; font-weight: 600; }
 .seg.small { padding: 2px; }
-.seg.small button.chip { border-radius: 5px; min-height: 20px; min-width: 24px; padding: 0; }
+.seg.small button.chip { border-radius: 5px; min-height: 20px; min-width: 24px; padding: 0; font-variant-numeric: tabular-nums; }
 
 /* The result viewport and the list inside it share a contour. */
 .rows { background-color: @nb_surface; }
@@ -140,7 +141,7 @@ button.row.opt.selected:hover { background-color: @nb_row; }
 .result { font-size: 13px; line-height: 1.32; color: @nb_fg; }
 .result.placeholder { color: @nb_muted; }
 .result.error { color: @nb_error; }
-.status { font-size: 12px; color: @nb_muted; }
+.status { font-size: 12px; color: @nb_muted; font-variant-numeric: tabular-nums; }
 .card .status { font-size: 11px; }
 .fix-card .status { font-size: 12px; }
 
@@ -167,7 +168,11 @@ window.nibrift-app .settings-title {
 }
 .home { padding: 12px; }
 .settings-wordmark {
-  color: #848484;
+  font-family: "Kode Mono", monospace;
+  font-weight: 600;
+  font-size: 21px;
+  font-variation-settings: "ROND" 0;
+  color: @nb_label;
   transition: color 150ms ease-out;
 }
 .settings-wordmark:hover { color: #eaf4ff; }
@@ -177,7 +182,7 @@ button.q:focus-visible, button.chip:focus-visible, button.row:focus-visible, swi
   outline: 2px solid @nb_primary_hover;
   outline-offset: -2px;
 }
-.home-foot { padding: 0 4px; }
+.home-foot { padding: 0 0 0 4px; }
 .group-head { padding: 0 4px; }
 .group-label { min-height: 24px; color: @nb_label; padding: 0 4px; font-size: 12px; font-weight: 600; }
 .group-head .group-label { padding: 0; }
