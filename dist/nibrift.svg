@@ -1,112 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="-1 -1 180 180">
-  <title>Nibrift — Precision Prism</title>
-        <defs>
-          <linearGradient id="prism-bg" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stop-color="#17191c"/>
-            <stop offset="1" stop-color="#0b0c0e"/>
-          </linearGradient>
-        </defs>
-        <rect width="178" height="178" rx="39" fill="url(#prism-bg)" stroke="#353940"/>
-        <g id="silver-cut" shape-rendering="crispEdges">
-          <rect x="83" y="27" width="12" height="6" fill="#eef1f4"/>
-          <rect x="71" y="33" width="12" height="6" fill="#eef1f4"/>
-          <rect x="83" y="33" width="12" height="6" fill="#dfe4ea"/>
-          <rect x="95" y="33" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="59" y="39" width="12" height="6" fill="#eef1f4"/>
-          <rect x="71" y="39" width="36" height="6" fill="#dfe4ea"/>
-          <rect x="107" y="39" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="47" y="45" width="12" height="6" fill="#eef1f4"/>
-          <rect x="59" y="45" width="60" height="6" fill="#dfe4ea"/>
-          <rect x="119" y="45" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="35" y="51" width="12" height="6" fill="#eef1f4"/>
-          <rect x="47" y="51" width="84" height="6" fill="#dfe4ea"/>
-          <rect x="131" y="51" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="35" y="57" width="12" height="6" fill="#78808b"/>
-          <rect x="47" y="57" width="12" height="6" fill="#eef1f4"/>
-          <rect x="59" y="57" width="60" height="6" fill="#dfe4ea"/>
-          <rect x="119" y="57" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="131" y="57" width="12" height="6" fill="#363a42"/>
-          <rect x="35" y="63" width="12" height="6" fill="#78808b"/>
-          <rect x="47" y="63" width="12" height="6" fill="#656c77"/>
-          <rect x="59" y="63" width="12" height="6" fill="#eef1f4"/>
-          <rect x="71" y="63" width="36" height="6" fill="#dfe4ea"/>
-          <rect x="107" y="63" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="119" y="63" width="12" height="6" fill="#434851"/>
-          <rect x="131" y="63" width="12" height="6" fill="#363a42"/>
-          <rect x="35" y="69" width="12" height="6" fill="#78808b"/>
-          <rect x="47" y="69" width="24" height="6" fill="#656c77"/>
-          <rect x="71" y="69" width="12" height="6" fill="#eef1f4"/>
-          <rect x="83" y="69" width="12" height="6" fill="#dfe4ea"/>
-          <rect x="95" y="69" width="12" height="6" fill="#cfd5dc"/>
-          <rect x="107" y="69" width="24" height="6" fill="#434851"/>
-          <rect x="131" y="69" width="12" height="6" fill="#363a42"/>
-          <rect x="35" y="75" width="12" height="6" fill="#78808b"/>
-          <rect x="47" y="75" width="36" height="6" fill="#656c77"/>
-          <rect x="83" y="75" width="12" height="6" fill="#eef1f4"/>
-          <rect x="95" y="75" width="36" height="6" fill="#434851"/>
-          <rect x="131" y="75" width="12" height="6" fill="#363a42"/>
-          <rect x="35" y="81" width="12" height="6" fill="#78808b"/>
-          <rect x="47" y="81" width="36" height="6" fill="#656c77"/>
-          <rect x="83" y="81" width="6" height="6" fill="#7c838e"/>
-          <rect x="89" y="81" width="6" height="6" fill="#393e46"/>
-          <rect x="95" y="81" width="36" height="6" fill="#434851"/>
-          <rect x="131" y="81" width="12" height="6" fill="#363a42"/>
-          <rect x="35" y="87" width="12" height="6" fill="#16181d"/>
-          <rect x="47" y="87" width="36" height="6" fill="#656c77"/>
-          <rect x="83" y="87" width="6" height="6" fill="#7c838e"/>
-          <rect x="89" y="87" width="6" height="6" fill="#393e46"/>
-          <rect x="95" y="87" width="36" height="6" fill="#434851"/>
-          <rect x="131" y="87" width="12" height="6" fill="#16181d"/>
-          <rect x="35" y="93" width="12" height="6" fill="#333840"/>
-          <rect x="47" y="93" width="12" height="6" fill="#16181d"/>
-          <rect x="59" y="93" width="24" height="6" fill="#656c77"/>
-          <rect x="83" y="93" width="6" height="6" fill="#7c838e"/>
-          <rect x="89" y="93" width="6" height="6" fill="#393e46"/>
-          <rect x="95" y="93" width="24" height="6" fill="#434851"/>
-          <rect x="119" y="93" width="12" height="6" fill="#16181d"/>
-          <rect x="131" y="93" width="12" height="6" fill="#17191d"/>
-          <rect x="35" y="99" width="12" height="6" fill="#333840"/>
-          <rect x="47" y="99" width="12" height="6" fill="#2b2f36"/>
-          <rect x="59" y="99" width="12" height="6" fill="#16181d"/>
-          <rect x="71" y="99" width="12" height="6" fill="#656c77"/>
-          <rect x="83" y="99" width="6" height="6" fill="#7c838e"/>
-          <rect x="89" y="99" width="6" height="6" fill="#393e46"/>
-          <rect x="95" y="99" width="12" height="6" fill="#434851"/>
-          <rect x="107" y="99" width="12" height="6" fill="#16181d"/>
-          <rect x="119" y="99" width="12" height="6" fill="#1d2025"/>
-          <rect x="131" y="99" width="12" height="6" fill="#17191d"/>
-          <rect x="35" y="105" width="12" height="6" fill="#333840"/>
-          <rect x="47" y="105" width="24" height="6" fill="#2b2f36"/>
-          <rect x="71" y="105" width="12" height="6" fill="#16181d"/>
-          <rect x="83" y="105" width="6" height="6" fill="#7c838e"/>
-          <rect x="89" y="105" width="6" height="6" fill="#393e46"/>
-          <rect x="95" y="105" width="12" height="6" fill="#16181d"/>
-          <rect x="107" y="105" width="24" height="6" fill="#1d2025"/>
-          <rect x="131" y="105" width="12" height="6" fill="#17191d"/>
-          <rect x="35" y="111" width="12" height="6" fill="#333840"/>
-          <rect x="47" y="111" width="36" height="6" fill="#2b2f36"/>
-          <rect x="83" y="111" width="12" height="6" fill="#16181d"/>
-          <rect x="95" y="111" width="36" height="6" fill="#1d2025"/>
-          <rect x="131" y="111" width="12" height="6" fill="#17191d"/>
-          <rect x="35" y="117" width="12" height="6" fill="#333840"/>
-          <rect x="47" y="117" width="36" height="6" fill="#2b2f36"/>
-          <rect x="83" y="117" width="6" height="6" fill="#383d46"/>
-          <rect x="89" y="117" width="6" height="6" fill="#181a1f"/>
-          <rect x="95" y="117" width="36" height="6" fill="#1d2025"/>
-          <rect x="131" y="117" width="12" height="6" fill="#17191d"/>
-          <rect x="47" y="123" width="36" height="6" fill="#2b2f36"/>
-          <rect x="83" y="123" width="6" height="6" fill="#383d46"/>
-          <rect x="89" y="123" width="6" height="6" fill="#181a1f"/>
-          <rect x="95" y="123" width="36" height="6" fill="#1d2025"/>
-          <rect x="59" y="129" width="24" height="6" fill="#2b2f36"/>
-          <rect x="83" y="129" width="6" height="6" fill="#383d46"/>
-          <rect x="89" y="129" width="6" height="6" fill="#181a1f"/>
-          <rect x="95" y="129" width="24" height="6" fill="#1d2025"/>
-          <rect x="71" y="135" width="12" height="6" fill="#2b2f36"/>
-          <rect x="83" y="135" width="6" height="6" fill="#383d46"/>
-          <rect x="89" y="135" width="6" height="6" fill="#181a1f"/>
-          <rect x="95" y="135" width="12" height="6" fill="#1d2025"/>
-          <rect x="83" y="141" width="6" height="6" fill="#383d46"/>
-          <rect x="89" y="141" width="6" height="6" fill="#181a1f"/>
-        </g>
-      </svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Nibrift — Sleepy Nib</title>
+  <defs>
+    <pattern id="paper-fibers" width="31" height="27" patternUnits="userSpaceOnUse">
+      <path d="m4 6 2 -.6m14 10 2.7 .4M10 23l1.4-.5m16-19 1 .3"
+            fill="none" stroke="#302923" stroke-width=".7" stroke-linecap="round" opacity=".18"/>
+    </pattern>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="#f5e9cf"/>
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="url(#paper-fibers)"
+        stroke="#302923" stroke-opacity=".22" stroke-width="1.2"/>
+  <g id="sleepy-nib" stroke="#302923" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M42 85h45l-4 17q-19 6-37 0Z" fill="#69908d" stroke-width="4.4"/>
+    <path d="M62 21c-8 10-25 25-33 42-7 15 0 27 16 29h34c19-1 25-14 17-30-7-15-23-31-34-41Z"
+          fill="#f5e9cf" stroke-width="4.4"/>
+    <path d="m62 23 1 26" fill="none" stroke-width="3.7"/>
+    <circle cx="63" cy="51" r="4" fill="#302923" stroke="none"/>
+    <path d="M41 67q5 5 11 1m23 0q6 4 11-2" fill="none" stroke-width="4"/>
+    <ellipse cx="63" cy="77" rx="4.5" ry="5.3" fill="#302923" stroke="none"/>
+  </g>
+  <path d="M93 28h10l-8 10h10" fill="none" stroke="#69908d" stroke-width="3.1"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

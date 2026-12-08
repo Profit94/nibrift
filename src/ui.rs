@@ -130,7 +130,7 @@ impl Ui {
         let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
         copy_btn.update_property(&[gtk::accessible::Property::Label("Copy selection")]);
         let fix_btn = gtk::Button::builder().label("Fix").css_classes(["q", "fix"]).visible(false).build();
-        let bar_mark = SilverCutMark::new(16);
+        let bar_mark = SleepyNibMark::new(16);
         let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "mark-button"]).build();
         ai_btn.update_property(&[gtk::accessible::Property::Label("Writing Tools")]);
         let bar = hbox(2);
@@ -1671,9 +1671,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires a GTK display"]
-    fn silver_cut_shine_completes_once_and_stops_on_unmap() {
+    fn sleepy_nib_shine_completes_once_and_stops_on_unmap() {
         gtk::init().unwrap();
-        let mark = SilverCutMark::new(17);
+        let mark = SleepyNibMark::new(17);
         let win = gtk::Window::builder().child(&mark.area).build();
         win.present();
         let settings = mark.area.settings();
@@ -2188,7 +2188,7 @@ fn robot_eyes(size: i32, accessible_label: Option<&str>) -> gtk::DrawingArea {
 fn generation_mark() -> gtk::Stack {
     let mark = gtk::Stack::builder().halign(gtk::Align::Start).valign(gtk::Align::Center)
         .transition_type(gtk::StackTransitionType::None).build();
-    mark.add_named(&SilverCutMark::new(16).area, Some("idle"));
+    mark.add_named(&SleepyNibMark::new(16).area, Some("idle"));
     mark.add_named(&robot_eyes(16, Some("Generating rewrite")), Some("busy"));
     mark
 }
@@ -2322,21 +2322,21 @@ fn option_badge(number: usize) -> gtk::DrawingArea {
     area
 }
 
-struct SilverCutMark {
+struct SleepyNibMark {
     area: gtk::DrawingArea,
     progress: Rc<Cell<Option<f64>>>,
     tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
 }
 
-impl SilverCutMark {
+impl SleepyNibMark {
     fn new(size: i32) -> Self {
         let area = drawing(size);
         let progress = Rc::new(Cell::new(None::<f64>));
         let tick = Rc::new(RefCell::new(None::<gtk::TickCallbackId>));
-        let bytes = glib::Bytes::from_static(include_bytes!("../dist/icons/silver-cut.png"));
+        let bytes = glib::Bytes::from_static(include_bytes!("../dist/icons/sleepy-nib.png"));
         let stream = gio::MemoryInputStream::from_bytes(&bytes);
         let pixels = gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, gio::Cancellable::NONE)
-            .expect("valid bundled Silver Cut mark");
+            .expect("valid bundled Sleepy Nib mark");
         let (w, h) = (pixels.width(), pixels.height());
         let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
         let ctx = gtk::cairo::Context::new(&surface).unwrap();
