@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="dist/icons/256.png" width="112" alt="Nibrift icon: a yawning fountain-pen nib with a teal collar on warm paper">
+  <img src="dist/icons/256.png" width="112" alt="Nibrift icon: two block robot eyes on a dark tile">
 </p>
 
 <h1 align="center">Nibrift</h1>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="563" alt="The Sleepy Nib opens Writing Tools. Animated eyes appear as it rewrites “Thanks for helping me out!”, then the nib returns above two alternatives.">
+  <img src="docs/demo.gif" width="526" alt="The block eyes open Writing Tools and blink while it rewrites “Thanks for helping me out!”, then two alternatives appear.">
 </p>
 
 ## What it does
@@ -46,11 +46,11 @@ one-time model download.
 
 | Selection popup | Individual fixes |
 |:---:|:---:|
-| ![Selection popup with Copy, Fix 2, and the Sleepy Nib button](docs/screenshots/popup.png) | ![Two spelling corrections with individual and Fix all actions](docs/screenshots/fixes.png) |
+| ![Selection popup with Copy, Fix 2, and the block-eyes button](docs/screenshots/popup.png) | ![Two spelling corrections with individual and Fix all actions](docs/screenshots/fixes.png) |
 
 ### Writing Tools
 
-![Writing Tools with the Sleepy Nib in the header and two local rewrite options with Copy and Replace](docs/screenshots/rewrite.png)
+![Writing Tools with the block-eyes mark in the header and two local rewrite options with Copy and Replace](docs/screenshots/rewrite.png)
 
 ### Settings
 

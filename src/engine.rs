@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::grammar::{Fix, Grammar};
-use crate::llm::{Llm, Prompt};
+use crate::llm::{DECODE_FAILED, Llm, Prompt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -314,6 +314,7 @@ fn worker(
                 // Tries written to the end, and tries stopped early for copying.
                 // Both are capped so a text the model can't vary doesn't keep it busy.
                 let (mut full, mut cut) = (0, 0);
+                let mut recovered_decode = false;
                 let started = Instant::now();
                 'tries: while ready.len() < want
                     && full <= want
@@ -339,7 +340,7 @@ fn worker(
                                 Ok(p) => *cell = Some(p),
                                 Err(e) => {
                                     failed = Some(e);
-                                    break 'tries;
+                                    break;
                                 }
                             }
                         }
@@ -359,7 +360,7 @@ fn worker(
                         // Far longer than the text, or code: the model is answering it, not rewriting it.
                         let limit = if single_word { 4 } else { words(line).len() * 2 + 12 };
                         let mut last_emit = Instant::now() - STREAM_INTERVAL;
-                        let res = prompt.generate(TEMPS[tried.len().min(TEMPS.len() - 1)], &avoid, |so_far| {
+                        let res = prompt.generate(TEMPS[tried.len().min(TEMPS.len() - 1)], &avoid, is_current, |so_far| {
                             if !is_current() {
                                 return false;
                             }
@@ -387,7 +388,7 @@ fn worker(
                             Ok(out) => done.push(tidy_fragment(&clean(&out, line), line)),
                             Err(e) => {
                                 failed = Some(e);
-                                break 'tries;
+                                break;
                             }
                         }
                         if !is_current() {
@@ -396,6 +397,17 @@ fn worker(
                         if copying {
                             break;
                         }
+                    }
+                    if let Some(error) = failed.as_deref() {
+                        if error == DECODE_FAILED && !recovered_decode && is_current() {
+                            // Discard any stale cache and any partial text before retrying.
+                            recovered_decode = true;
+                            failed = None;
+                            prompts.iter_mut().for_each(|prompt| *prompt = None);
+                            send(Event::Dropped { id, slot });
+                            continue;
+                        }
+                        break;
                     }
                     if std::env::var_os("NIBRIFT_TRACE").is_some() {
                         eprintln!("try slot {slot} cut={copying}: {}", done.join(" / "));
@@ -439,8 +451,9 @@ fn worker(
                     send(Event::Ready { id, slot: 0, text: out });
                 }
                 match failed {
-                    None if is_current() => send(Event::Done { id }),
-                    None => {}
+                    _ if !is_current() => {}
+                    None => send(Event::Done { id }),
+                    Some(msg) if msg == DECODE_FAILED && !ready.is_empty() => send(Event::Done { id }),
                     Some(e) if e == "model-missing" => send(Event::ModelMissing { id }),
                     Some(msg) => send(Event::Error { id, msg }),
                 }

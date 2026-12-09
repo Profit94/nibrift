@@ -130,7 +130,7 @@ impl Ui {
         let (copy_btn, copy_label) = button_with_icon(Glyph::Copy, "Copy");
         copy_btn.update_property(&[gtk::accessible::Property::Label("Copy selection")]);
         let fix_btn = gtk::Button::builder().label("Fix").css_classes(["q", "fix"]).visible(false).build();
-        let bar_mark = SleepyNibMark::new(16);
+        let bar_mark = RobotEyesMark::new(16);
         let ai_btn = gtk::Button::builder().child(&bar_mark.area).css_classes(["q", "icon", "mark-button"]).build();
         ai_btn.update_property(&[gtk::accessible::Property::Label("Writing Tools")]);
         let bar = hbox(2);
@@ -1651,19 +1651,24 @@ mod tests {
 
     #[test]
     fn robot_eyes_have_visible_ink_at_each_scale() {
-        let white = gdk::RGBA::new(1., 1., 1., 1.);
-        for scale in [1, 2] {
-            let side = 16 * scale;
+        for side in [16, 20, 24, 32] {
+            let scale = f64::from(side) / 16.;
             let mut ink = gtk::cairo::ImageSurface::create(
                 gtk::cairo::Format::A8, side, side,
             ).unwrap();
             let cr = gtk::cairo::Context::new(&ink).unwrap();
-            draw_robot_eyes(&cr, 0., 0., f64::from(scale), 250., &white);
+            cr.set_source_rgb(1., 1., 1.);
+            draw_robot_eyes(&cr, 0., 0., scale, 250.);
             drop(cr);
             let stride = ink.stride() as usize;
             let width = ink.width() as usize;
             let data = ink.data().unwrap();
-            assert!(data.iter().filter(|&&alpha| alpha > 128).count() > 60 * scale as usize);
+            for x in [4., 11.] {
+                let pupil = (10. * scale) as usize * stride + (x * scale) as usize;
+                let lens = (8. * scale) as usize * stride + (x * scale) as usize;
+                assert_eq!(data[pupil], 0);
+                assert_eq!(data[lens], 255);
+            }
             assert!(data.chunks_exact(stride).all(|row| row[0] == 0 && row[width - 1] == 0));
             assert!(data[..stride].iter().chain(&data[data.len() - stride..]).all(|&alpha| alpha == 0));
         }
@@ -1671,9 +1676,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires a GTK display"]
-    fn sleepy_nib_shine_completes_once_and_stops_on_unmap() {
+    fn robot_eyes_shine_completes_once_and_stops_on_unmap() {
         gtk::init().unwrap();
-        let mark = SleepyNibMark::new(17);
+        let mark = RobotEyesMark::new(16);
         let win = gtk::Window::builder().child(&mark.area).build();
         win.present();
         let settings = mark.area.settings();
@@ -1744,7 +1749,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a GTK display (Broadway is sufficient)"]
-    fn settings_header_eyes_blink_and_stop_on_unmap() {
+    fn settings_header_renders_kode_mono_at_each_scale() {
         gtk::init().unwrap();
         let app = gtk::Application::builder().application_id("io.github.nibrift.SettingsHeaderTest")
             .flags(gio::ApplicationFlags::NON_UNIQUE).build();
@@ -1756,40 +1761,66 @@ mod tests {
         let heading = titlebar.child().unwrap().downcast::<gtk::DrawingArea>().unwrap();
         assert!(heading.has_css_class("settings-wordmark"));
         assert_eq!(heading.accessible_role(), gtk::AccessibleRole::Heading);
-        for word in ["Nib", "ft"] {
-            let mut runs = heading.create_pango_layout(Some(word)).iter();
+        for (text, weight, _) in WORDMARK_RUNS {
+            let mut runs = wordmark_layout(&heading, text, weight).iter();
             let run = runs.run_readonly().expect("settings wordmark has visible glyphs");
             assert_eq!(run.item().analysis().font().describe().family().as_deref(), Some("Kode Mono"));
+        }
+        for scale in [1, 2] {
+            let mut ink = wordmark_ink(&heading, WORDMARK_WIDTH, WORDMARK_HEIGHT, scale).unwrap();
+            let stride = ink.stride() as usize;
+            let w = ink.width() as usize;
+            let h = ink.height() as usize;
+            let pixels = ink.data().unwrap();
+            let rows: Vec<_> = pixels.chunks_exact(stride).collect();
+            assert!(rows[0].iter().all(|&pixel| pixel == 0));
+            assert!(rows[h - 1].iter().all(|&pixel| pixel == 0));
+            let columns: Vec<_> = (0..w)
+                .filter(|&x| rows.iter().any(|row| row[x] > 0))
+                .collect();
+            let (&left, &right) = (columns.first().unwrap(), columns.last().unwrap());
+            assert!(right - left > 70 * scale as usize);
+            assert!((left + right).abs_diff(w) <= 4 * scale as usize);
         }
         let mut ui_runs = home.create_pango_layout(Some("Popup")).iter();
         let ui_run = ui_runs.run_readonly().expect("settings UI has visible glyphs");
         assert_eq!(ui_run.item().analysis().font().describe().family().as_deref(), Some("Inter"));
-        heading.settings().set_gtk_enable_animations(true);
-
-        let wait_lid = |closed| {
-            let ctx = glib::MainContext::default();
-            let until = Instant::now() + Duration::from_secs(4);
-            while heading.has_css_class("blink") != closed && Instant::now() < until {
-                ctx.iteration(false);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(heading.is_mapped());
-            assert_eq!(heading.has_css_class("blink"), closed);
-        };
-        wait_lid(true);
-        wait_lid(false);
-        // Verify hover tint shifts from rest color to #eaf4ff.
-        heading.settings().set_gtk_enable_animations(false);
-        let rest_color = heading.color();
-        heading.set_state_flags(gtk::StateFlags::PRELIGHT, false);
-        let hover_color = heading.color();
-        assert_ne!(rest_color, hover_color);
-        heading.unset_state_flags(gtk::StateFlags::PRELIGHT);
-        home.set_visible(false);
-        assert!(!heading.is_mapped());
-        assert!(!heading.has_css_class("blink"));
         home.close();
         ui.win.close();
+    }
+
+    #[test]
+    fn settings_torch_follows_motion_then_settles_and_fades() {
+        let mut torch = WordmarkTorch::default();
+        torch.point_at(55., 16.);
+        torch.settle(); // Immediate, steady hover with GTK animations off.
+        assert_eq!(torch.center, (55., 16.));
+        assert_eq!(torch.brightness, TORCH_LEVEL);
+
+        torch.point_at(90., 16.);
+        assert!(torch.advance(16_000));
+        assert!(torch.center.0 > 55. && torch.center.0 < 90.);
+        assert!(torch.brightness > TORCH_LEVEL);
+        assert!(torch.brightness <= TORCH_LEVEL + TORCH_GLINT);
+        let mut active = true;
+        for frame in 2..40 {
+            active = torch.advance(frame * 16_000);
+            if !active {
+                break;
+            }
+        }
+        assert!(!active);
+        assert_eq!(torch.center, (90., 16.));
+        assert_eq!(torch.brightness, TORCH_LEVEL);
+        torch.cursor = None;
+        assert!(torch.advance(640_000));
+        assert!(torch.brightness > 0. && torch.brightness < TORCH_LEVEL);
+        for frame in 41..80 {
+            if !torch.advance(frame * 16_000) {
+                break;
+            }
+        }
+        assert_eq!(torch.brightness, 0.);
     }
 
     #[test]
@@ -1838,10 +1869,120 @@ mod tests {
 
 const WORDMARK_WIDTH: i32 = 160;
 const WORDMARK_HEIGHT: i32 = 34;
+const TORCH_LEVEL: f64 = 0.83;
+const TORCH_GLINT: f64 = 0.17;
 
-/// Centered Settings header: "Nib [👀] ft" rendered with the bundled Kode Mono
-/// font (square corners, ROND=0), inline blinking block eyes aligned to the
-/// cap-height/baseline, and smooth hover tint.
+const WORDMARK_RUNS: [(&str, gtk::pango::Weight, bool); 6] = [
+    ("n", gtk::pango::Weight::Bold, false),
+    ("i", gtk::pango::Weight::Semibold, false),
+    ("B", gtk::pango::Weight::Bold, true),
+    ("ri", gtk::pango::Weight::Semibold, true),
+    ("f", gtk::pango::Weight::Semibold, false),
+    ("T", gtk::pango::Weight::Bold, false),
+];
+
+fn wordmark_layout(area: &gtk::DrawingArea, text: &str, weight: gtk::pango::Weight) -> gtk::pango::Layout {
+    let layout = area.create_pango_layout(Some(text));
+    let mut font = layout.context().font_description().expect("GTK widget has a font");
+    font.set_weight(weight);
+    layout.set_font_description(Some(&font));
+    layout
+}
+
+fn wordmark_ink(
+    area: &gtk::DrawingArea,
+    width: i32,
+    height: i32,
+    scale: i32,
+) -> Result<gtk::cairo::ImageSurface, gtk::cairo::Error> {
+    use gtk::cairo::{Context, Format, ImageSurface, Matrix};
+    let ink = ImageSurface::create(Format::A8, width * scale, height * scale)?;
+    let scale = f64::from(scale);
+    ink.set_device_scale(scale, scale);
+    let cr = Context::new(&ink)?;
+    cr.set_source_rgb(1., 1., 1.);
+
+    let unit = f64::from(gtk::pango::SCALE);
+    let runs = WORDMARK_RUNS.map(|(text, weight, italic)| (wordmark_layout(area, text, weight), italic));
+    let advance: i32 = runs.iter().map(|(layout, _)| layout.size().0).sum();
+    let last = runs.len() - 1;
+    let cap = &runs[last].0;
+    let cap_height = f64::from(cap.baseline() - cap.extents().0.y()) / unit;
+    let baseline = snap((f64::from(height) + cap_height) / 2., scale);
+    let mut x = (f64::from(width) - f64::from(advance) / unit) / 2.;
+    for (index, (layout, italic)) in runs.iter().enumerate() {
+        cr.save()?;
+        cr.translate(snap(x, scale), baseline);
+        // Kode Mono ships upright only. Slant these runs about the shared baseline.
+        if *italic {
+            cr.transform(Matrix::new(1., 0., -0.2126, 1., 0., 0.));
+        }
+        cr.move_to(0., -f64::from(layout.baseline()) / unit);
+        if index == last {
+            crate::fonts::layout_path(&cr, layout);
+            cr.set_line_width(0.5);
+            cr.set_line_join(gtk::cairo::LineJoin::Round);
+            cr.stroke_preserve()?;
+            cr.fill()?;
+        } else {
+            crate::fonts::show_layout(&cr, layout);
+        }
+        cr.restore()?;
+        x += f64::from(layout.size().0) / unit;
+    }
+    Ok(ink)
+}
+
+#[derive(Default)]
+struct WordmarkTorch {
+    cursor: Option<(f64, f64)>,
+    center: (f64, f64),
+    brightness: f64,
+    glint: f64,
+    last_frame: Option<i64>,
+}
+
+impl WordmarkTorch {
+    fn point_at(&mut self, x: f64, y: f64) {
+        if let Some((old_x, old_y)) = self.cursor {
+            self.glint = (self.glint + (x - old_x).hypot(y - old_y) / 42.).min(TORCH_GLINT);
+        } else if self.brightness < 0.02 {
+            self.center = (x, y);
+        }
+        self.cursor = Some((x, y));
+    }
+
+    fn settle(&mut self) {
+        if let Some(cursor) = self.cursor {
+            self.center = cursor;
+        }
+        self.brightness = if self.cursor.is_some() { TORCH_LEVEL } else { 0. };
+        self.glint = 0.;
+        self.last_frame = None;
+    }
+
+    fn advance(&mut self, now: i64) -> bool {
+        let ms = self.last_frame.replace(now).map_or(16., |last| ((now - last) as f64 / 1000.).clamp(0., 50.));
+        let mut moving = false;
+        if let Some((x, y)) = self.cursor {
+            let follow = 1. - (-ms / 18.).exp();
+            self.center.0 += (x - self.center.0) * follow;
+            self.center.1 += (y - self.center.1) * follow;
+            moving = (x - self.center.0).hypot(y - self.center.1) > 0.05;
+        }
+        self.glint *= (-ms / 75.).exp();
+        let (target, fade) = if self.cursor.is_some() { (TORCH_LEVEL + self.glint, 35.) } else { (0., 95.) };
+        self.brightness += (target - self.brightness) * (1. - (-ms / fade).exp());
+        let active = moving || (target - self.brightness).abs() > 0.005 || self.glint > 0.005;
+        if !active {
+            self.settle();
+        }
+        active
+    }
+}
+
+/// The cursor light is masked to the wordmark ink. Only this small drawing
+/// area is redrawn, using the same cached glyph mask throughout a hover.
 fn settings_header() -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(WORDMARK_WIDTH)
@@ -1852,92 +1993,89 @@ fn settings_header() -> gtk::DrawingArea {
         .valign(gtk::Align::Center)
         .build();
     area.update_property(&[gtk::accessible::Property::Label("Nibrift")]);
-    let blink_ms = Rc::new(Cell::new(250.0));
-    let pose = blink_ms.clone();
+    let torch = Rc::new(RefCell::new(WordmarkTorch::default()));
+    let painted_torch = torch.clone();
+    let cache = RefCell::new(None);
     area.set_draw_func(move |area, cr, width, height| {
-        if width <= 0 || height <= 0 { return; }
-        let scale = f64::from(gtk::pango::SCALE);
-        let probe = area.create_pango_layout(Some("N"));
-        let (cap_ink, _) = probe.extents();
-        let cap_base = f64::from(probe.baseline()) / scale;
-        let cap_h = (cap_base - f64::from(cap_ink.y()) / scale).max(9.0);
-        let unit = cap_h / 9.0;
-
-        let left = area.create_pango_layout(Some("Nib"));
-        let (l_ink, _) = left.extents();
-        let l_base = f64::from(left.baseline()) / scale;
-        let l_x = f64::from(l_ink.x()) / scale;
-        let l_w = f64::from(l_ink.width()) / scale;
-
-        let right = area.create_pango_layout(Some("ft"));
-        let (r_ink, _) = right.extents();
-        let r_base = f64::from(right.baseline()) / scale;
-        let r_x = f64::from(r_ink.x()) / scale;
-        let r_w = f64::from(r_ink.width()) / scale;
-
-        let dev_scale = f64::from(area.scale_factor().max(1));
-        let eye_w = 14.0 * unit;
-        let gap = 1.6 * unit;
-        let total_w = l_w + gap + eye_w + gap + r_w;
-        let x_start = snap((f64::from(width) - total_w) / 2.0, dev_scale);
-        let y_base = snap((f64::from(height) + cap_h) / 2.0, dev_scale);
-
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let scale = area.scale_factor().max(1);
+        let key = (width, height, scale, area.pango_context().serial());
+        let mut cache = cache.borrow_mut();
+        if !cache.as_ref().is_some_and(|(cached, _)| *cached == key) {
+            let Ok(ink) = wordmark_ink(area, width, height, scale) else { return };
+            *cache = Some((key, ink));
+        }
+        let (_, ink) = cache.as_ref().unwrap();
         let c = area.color();
         cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), c.alpha().into());
-        cr.move_to(snap(x_start - l_x, dev_scale), snap(y_base - l_base, dev_scale));
-        crate::fonts::show_layout(cr, &left);
+        let _ = cr.mask_surface(ink, 0., 0.);
 
-        draw_robot_eyes(
-            cr,
-            snap(x_start + l_w + gap - unit, dev_scale),
-            snap(y_base - 12.0 * unit, dev_scale),
-            unit,
-            pose.get(),
-            &c,
-        );
-
-        cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), c.alpha().into());
-        cr.move_to(snap(x_start + l_w + gap + eye_w + gap - r_x, dev_scale), snap(y_base - r_base, dev_scale));
-        crate::fonts::show_layout(cr, &right);
+        let torch = painted_torch.borrow();
+        if torch.brightness > 0. {
+            let (x, y) = torch.center;
+            let light = gtk::cairo::RadialGradient::new(x, y, 0., x, y, 25.);
+            light.add_color_stop_rgba(0., 1., 1., 1., torch.brightness);
+            light.add_color_stop_rgba(0.43, 1., 1., 1., 0.66 * torch.brightness);
+            light.add_color_stop_rgba(1., 1., 1., 1., 0.);
+            let _ = cr.set_source(light);
+            let _ = cr.mask_surface(ink, 0., 0.);
+        }
     });
-    attach_blink_loop(&area, &blink_ms);
 
-    // Repaint through the CSS color transition when hovering over or leaving the wordmark.
-    let hover_tick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::new(RefCell::new(None));
-    let trigger_hover_redraw = {
-        let area_ref = area.downgrade();
-        let tick = hover_tick.clone();
-        move || {
-            let Some(area) = area_ref.upgrade() else { return };
-            if let Some(id) = tick.borrow_mut().take() { id.remove(); }
+    let tick = Rc::new(RefCell::new(None::<gtk::TickCallbackId>));
+    let update = {
+        let area = area.downgrade();
+        let torch = torch.clone();
+        let tick = tick.clone();
+        move |point| {
+            let Some(area) = area.upgrade() else { return };
+            if let Some((x, y)) = point {
+                torch.borrow_mut().point_at(x, y);
+            } else {
+                torch.borrow_mut().cursor = None;
+            }
             if !area.settings().is_gtk_enable_animations() {
+                torch.borrow_mut().settle();
                 area.queue_draw();
                 return;
             }
-            let start = Cell::new(None);
-            let tick_ref = tick.clone();
-            let id = area.add_tick_callback(move |w, clock| {
-                let now = clock.frame_time();
-                let from = start.get().unwrap_or(now);
-                start.set(Some(from));
-                w.queue_draw();
-                if now - from >= 180_000 {
-                    tick_ref.borrow_mut().take();
-                    return glib::ControlFlow::Break;
-                }
-                glib::ControlFlow::Continue
-            });
-            tick.replace(Some(id));
+            if tick.borrow().is_none() {
+                let torch = torch.clone();
+                let pending = tick.clone();
+                let id = area.add_tick_callback(move |area, clock| {
+                    let mut torch = torch.borrow_mut();
+                    let active = if area.settings().is_gtk_enable_animations() {
+                        torch.advance(clock.frame_time())
+                    } else {
+                        torch.settle();
+                        false
+                    };
+                    area.queue_draw();
+                    if active {
+                        glib::ControlFlow::Continue
+                    } else {
+                        pending.borrow_mut().take();
+                        glib::ControlFlow::Break
+                    }
+                });
+                tick.replace(Some(id));
+            }
         }
     };
     let motion = gtk::EventControllerMotion::new();
-    let on_enter = trigger_hover_redraw.clone();
-    motion.connect_enter(move |_, _, _| on_enter());
-    let on_leave = trigger_hover_redraw;
-    motion.connect_leave(move |_| on_leave());
+    let enter = update.clone();
+    motion.connect_enter(move |_, x, y| enter(Some((x, y))));
+    let move_torch = update.clone();
+    motion.connect_motion(move |_, x, y| move_torch(Some((x, y))));
+    motion.connect_leave(move |_| update(None));
     area.add_controller(motion);
     area.connect_unmap(move |_| {
-        if let Some(id) = hover_tick.borrow_mut().take() { id.remove(); }
+        if let Some(id) = tick.borrow_mut().take() {
+            id.remove();
+        }
+        *torch.borrow_mut() = WordmarkTorch::default();
     });
     area
 }
@@ -2087,14 +2225,12 @@ fn draw_robot_eyes(
     y0: f64,
     unit: f64,
     pose_ms: f64,
-    color: &gdk::RGBA,
 ) {
     let _ = cr.save();
     cr.translate(x0, y0);
     cr.scale(unit, unit);
     // Keep the block edges solid when the drawing surface uses a fractional scale.
     cr.set_antialias(gtk::cairo::Antialias::None);
-    cr.set_source_rgba(color.red().into(), color.green().into(), color.blue().into(), color.alpha().into());
     cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
     // A tall lens and a squat one share a gaze, but the small lid lags behind.
     for (x, width, height, lag) in [(1., 5., 9., 0.), (8., 7., 6., 18.)] {
@@ -2111,6 +2247,35 @@ fn draw_robot_eyes(
     }
     let _ = cr.fill();
     let _ = cr.restore();
+}
+
+fn paint_robot_eyes(
+    area: &gtk::DrawingArea,
+    cr: &gtk::cairo::Context,
+    width: i32,
+    height: i32,
+    pose_ms: f64,
+    shine: Option<f64>,
+) {
+    let side = width.min(height);
+    if side <= 0 {
+        return;
+    }
+    let x0 = f64::from((width - side) / 2);
+    let y0 = f64::from((height - side) / 2);
+    let side = f64::from(side);
+    let color = area.color();
+    cr.set_source_rgba(color.red().into(), color.green().into(), color.blue().into(), color.alpha().into());
+    draw_robot_eyes(cr, x0, y0, side / 16., pose_ms);
+    if let Some(t) = shine {
+        let x = x0 + side * (1.7 * t - 0.45);
+        let light = gtk::cairo::LinearGradient::new(x, y0, x + side * 0.35, y0 + side * 0.10);
+        light.add_color_stop_rgba(0., 1., 1., 1., 0.);
+        light.add_color_stop_rgba(0.5, 0.97, 0.98, 1., 0.85);
+        light.add_color_stop_rgba(1., 1., 1., 1., 0.);
+        let _ = cr.set_source(&light);
+        draw_robot_eyes(cr, x0, y0, side / 16., pose_ms);
+    }
 }
 
 /// Drives the calm periodic blink cadence while `area` is mapped and stops
@@ -2153,9 +2318,8 @@ fn attach_blink_loop(area: &gtk::DrawingArea, blink_ms: &Rc<Cell<f64>>) {
     });
 }
 
-/// Animated blinking block robot eyes; pauses when unmapped or when
-/// system animations are disabled.
-fn robot_eyes(size: i32, accessible_label: Option<&str>) -> gtk::DrawingArea {
+/// Block robot eyes. A busy mark blinks until unmapped or animations are disabled.
+fn robot_eyes(size: i32, accessible_label: Option<&str>, animated: bool) -> gtk::DrawingArea {
     let role = if accessible_label.is_some() {
         gtk::AccessibleRole::Img
     } else {
@@ -2174,13 +2338,11 @@ fn robot_eyes(size: i32, accessible_label: Option<&str>) -> gtk::DrawingArea {
     let blink_ms = Rc::new(Cell::new(250.0));
     let pose = blink_ms.clone();
     eyes.set_draw_func(move |eye, cr, width, height| {
-        let side = width.min(height);
-        if side <= 0 { return; }
-        let x0 = f64::from((width - side) / 2);
-        let y0 = f64::from((height - side) / 2);
-        draw_robot_eyes(cr, x0, y0, f64::from(side) / 16.0, pose.get(), &eye.color());
+        paint_robot_eyes(eye, cr, width, height, pose.get(), None);
     });
-    attach_blink_loop(&eyes, &blink_ms);
+    if animated {
+        attach_blink_loop(&eyes, &blink_ms);
+    }
     eyes
 }
 
@@ -2188,8 +2350,8 @@ fn robot_eyes(size: i32, accessible_label: Option<&str>) -> gtk::DrawingArea {
 fn generation_mark() -> gtk::Stack {
     let mark = gtk::Stack::builder().halign(gtk::Align::Start).valign(gtk::Align::Center)
         .transition_type(gtk::StackTransitionType::None).build();
-    mark.add_named(&SleepyNibMark::new(16).area, Some("idle"));
-    mark.add_named(&robot_eyes(16, Some("Generating rewrite")), Some("busy"));
+    mark.add_named(&robot_eyes(16, None, false), Some("idle"));
+    mark.add_named(&robot_eyes(16, Some("Generating rewrite"), true), Some("busy"));
     mark
 }
 
@@ -2322,45 +2484,20 @@ fn option_badge(number: usize) -> gtk::DrawingArea {
     area
 }
 
-struct SleepyNibMark {
+struct RobotEyesMark {
     area: gtk::DrawingArea,
     progress: Rc<Cell<Option<f64>>>,
     tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
 }
 
-impl SleepyNibMark {
+impl RobotEyesMark {
     fn new(size: i32) -> Self {
         let area = drawing(size);
         let progress = Rc::new(Cell::new(None::<f64>));
         let tick = Rc::new(RefCell::new(None::<gtk::TickCallbackId>));
-        let bytes = glib::Bytes::from_static(include_bytes!("../dist/icons/sleepy-nib.png"));
-        let stream = gio::MemoryInputStream::from_bytes(&bytes);
-        let pixels = gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, gio::Cancellable::NONE)
-            .expect("valid bundled Sleepy Nib mark");
-        let (w, h) = (pixels.width(), pixels.height());
-        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
-        let ctx = gtk::cairo::Context::new(&surface).unwrap();
-        ctx.set_source_pixbuf(&pixels, 0., 0.);
-        ctx.paint().unwrap();
-        drop(ctx);
-
         let phase = progress.clone();
-        area.set_draw_func(move |_, cr, width, height| {
-            let scale = (width as f64 / w as f64).min(height as f64 / h as f64);
-            cr.translate((width as f64 - w as f64 * scale) / 2., (height as f64 - h as f64 * scale) / 2.);
-            cr.scale(scale, scale);
-            let _ = cr.set_source_surface(&surface, 0., 0.);
-            cr.source().set_filter(gtk::cairo::Filter::Best);
-            let _ = cr.paint();
-            if let Some(t) = phase.get() {
-                let x = w as f64 * (1.7 * t - 0.45);
-                let light = gtk::cairo::LinearGradient::new(x, 0., x + w as f64 * 0.35, h as f64 * 0.10);
-                light.add_color_stop_rgba(0., 1., 1., 1., 0.);
-                light.add_color_stop_rgba(0.5, 0.97, 0.98, 1., 0.85);
-                light.add_color_stop_rgba(1., 1., 1., 1., 0.);
-                let _ = cr.set_source(&light);
-                let _ = cr.mask_surface(&surface, 0., 0.);
-            }
+        area.set_draw_func(move |eye, cr, width, height| {
+            paint_robot_eyes(eye, cr, width, height, 250., phase.get());
         });
         let pending = tick.clone();
         let phase = progress.clone();

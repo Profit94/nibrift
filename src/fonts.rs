@@ -27,6 +27,7 @@ const FONTCONFIG_PRIORITY: &std::ffi::CStr = c"<?xml version=\"1.0\"?>
 #[link(name = "pangocairo-1.0")]
 unsafe extern "C" {
     fn pango_cairo_show_layout(cr: *mut std::ffi::c_void, layout: *mut gtk::pango::ffi::PangoLayout);
+    fn pango_cairo_layout_path(cr: *mut std::ffi::c_void, layout: *mut gtk::pango::ffi::PangoLayout);
 }
 
 #[link(name = "fontconfig")]
@@ -51,6 +52,15 @@ pub fn show_layout(cr: &gtk::cairo::Context, layout: &gtk::pango::Layout) {
     let layout_ptr: *mut gtk::pango::ffi::PangoLayout = layout.to_glib_none().0;
     unsafe {
         pango_cairo_show_layout(cr.to_raw_none().cast(), layout_ptr);
+    }
+}
+
+/// Adds the layout's outlines to the current path so they can also be stroked.
+pub fn layout_path(cr: &gtk::cairo::Context, layout: &gtk::pango::Layout) {
+    use gtk::glib::translate::ToGlibPtr;
+    let layout_ptr: *mut gtk::pango::ffi::PangoLayout = layout.to_glib_none().0;
+    unsafe {
+        pango_cairo_layout_path(cr.to_raw_none().cast(), layout_ptr);
     }
 }
 

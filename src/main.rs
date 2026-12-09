@@ -89,12 +89,11 @@ fn run_service() -> glib::ExitCode {
 
     // Runs in the primary for its own args and for args forwarded by later invocations.
     app.connect_command_line(|app, cmd| {
-        let args: Vec<String> =
-            cmd.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-        match args.first().map(String::as_str) {
-            Some(cmd @ ("trigger" | "write" | "fix")) => UI.with(|u| {
+        let args = cmd.arguments();
+        match args.get(1).and_then(|arg| arg.to_str()) {
+            Some(action @ ("trigger" | "write" | "fix")) => UI.with(|u| {
                 if let Some(ui) = u.borrow().as_ref() {
-                    ui.trigger(cmd);
+                    ui.trigger(action);
                 }
             }),
             Some("open") => UI.with(|u| {

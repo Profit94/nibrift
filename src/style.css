@@ -173,9 +173,7 @@ window.nibrift-app .settings-title {
   font-size: 21px;
   font-variation-settings: "ROND" 0;
   color: @nb_label;
-  transition: color 150ms ease-out;
 }
-.settings-wordmark:hover { color: #eaf4ff; }
 .home .rows { background-color: @nb_bg; border: 1px solid @nb_border; }
 .panel button.q.icon image, .home button.q.compact image { -gtk-icon-size: 14px; }
 button.q:focus-visible, button.chip:focus-visible, button.row:focus-visible, switch:focus-visible {

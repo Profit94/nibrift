@@ -2,12 +2,14 @@
 //! first use and dropped again after a period of inactivity to free RAM.
 
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::logit_bias::LlamaLogitBias;
+use llama_cpp_2::token::LlamaToken;
 use llama_cpp_2::{LlamaBackendDeviceType, list_llama_ggml_backend_devices};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -16,6 +18,7 @@ use std::path::PathBuf;
 /// sentence doesn't reserve hundreds of MB of KV cache.
 const MAX_CTX: usize = 4096;
 const N_BATCH: usize = 512;
+pub const DECODE_FAILED: &str = "The local model couldn't finish generating. Try again.";
 
 pub struct Llm {
     backend: LlamaBackend,
@@ -110,40 +113,44 @@ impl Llm {
             .with_n_threads_batch(threads)
             .with_offload_kqv(offload)
             .with_op_offload(offload);
-        let mut ctx = model.new_context(&self.backend, ctx_params).map_err(|e| e.to_string())?;
-
-        let mut batch = LlamaBatch::new(N_BATCH, 1);
-        let last = tokens.len() - 1;
-        for (ci, chunk) in tokens.chunks(N_BATCH).enumerate() {
-            // Don't finish reading a long selection after the user has moved on.
-            if !is_current() {
-                return Err("Generation cancelled".into());
-            }
-            batch.clear();
-            for (j, &t) in chunk.iter().enumerate() {
-                let pos = ci * N_BATCH + j;
-                batch.add(t, pos as i32, &[0], pos == last).map_err(|e| e.to_string())?;
-            }
-            ctx.decode(&mut batch).map_err(|e| e.to_string())?;
-        }
-        Ok(Prompt { model, ctx, batch, len: tokens.len(), last: tokens[last], max_tokens, used: false })
+        let ctx = model.new_context(&self.backend, ctx_params).map_err(|e| e.to_string())?;
+        let mut prompt = Prompt {
+            model, ctx, batch: LlamaBatch::new(N_BATCH, 1), tokens, max_tokens, used: false,
+        };
+        prompt.read_from(0, is_current)?;
+        Ok(prompt)
     }
 }
 
 /// A prompt the model has already read; see `Llm::prompt`.
 pub struct Prompt<'a> {
     model: &'a LlamaModel,
-    ctx: llama_cpp_2::context::LlamaContext<'a>,
+    ctx: LlamaContext<'a>,
     batch: LlamaBatch<'a>,
-    /// Number of prompt tokens, and the final one.
-    len: usize,
-    last: llama_cpp_2::token::LlamaToken,
+    tokens: Vec<LlamaToken>,
     max_tokens: usize,
     /// An earlier answer is still in the context and has to be dropped first.
     used: bool,
 }
 
 impl Prompt<'_> {
+    fn read_from(&mut self, start: usize, is_current: impl Fn() -> bool) -> Result<(), String> {
+        let last = self.tokens.len() - 1;
+        let batch_size = (self.ctx.n_batch() as usize).min(N_BATCH);
+        for (i, chunk) in self.tokens[start..].chunks(batch_size).enumerate() {
+            if !is_current() {
+                return Err("Generation cancelled".into());
+            }
+            self.batch.clear();
+            for (j, &token) in chunk.iter().enumerate() {
+                let pos = start + i * batch_size + j;
+                self.batch.add(token, pos as i32, &[0], pos == last).map_err(|e| e.to_string())?;
+            }
+            decode(&mut self.ctx, &mut self.batch)?;
+        }
+        Ok(())
+    }
+
     /// Writes one answer at sampling temperature `temp`. The reply may not open
     /// with the first word of any text in `avoid`, which is how several different
     /// rewrites of one sentence are obtained from a model that tends to repeat
@@ -153,21 +160,26 @@ impl Prompt<'_> {
         &mut self,
         temp: f32,
         avoid: &[&str],
+        is_current: impl Fn() -> bool,
         mut on_text: impl FnMut(&str) -> bool,
     ) -> Result<String, String> {
+        if self.used {
+            // Recurrent and hybrid models can reject partial cache removal.
+            // If rewind fails, decode the full prompt into a cleared context.
+            let last = self.tokens.len() - 1;
+            let rewound = self.ctx
+                .clear_kv_cache_seq(Some(0), Some(last as u32), None)
+                .unwrap_or(false);
+            if !rewound || self.read_from(last, &is_current).is_err() {
+                self.ctx.clear_kv_cache();
+                self.read_from(0, &is_current)?;
+            }
+        }
+        self.used = true;
         let model = self.model;
         let vocab = model.vocab();
         let (ctx, batch) = (&mut self.ctx, &mut self.batch);
-        if self.used {
-            // Forget the previous answer and re-read only the prompt's last token.
-            let at = (self.len - 1) as u32;
-            ctx.clear_kv_cache_seq(Some(0), Some(at), None).map_err(|e| e.to_string())?;
-            batch.clear();
-            batch.add(self.last, at as i32, &[0], true).map_err(|e| e.to_string())?;
-            ctx.decode(batch).map_err(|e| e.to_string())?;
-        }
-        self.used = true;
-        let max_tokens = self.max_tokens;
+        let max_tokens = self.max_tokens.min((ctx.n_ctx() as usize).saturating_sub(self.tokens.len()));
 
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -197,8 +209,11 @@ impl Prompt<'_> {
         let mut opening = (!banned.is_empty()).then(|| chain(Some(LlamaSampler::logit_bias(model.n_vocab(), &banned))));
 
         let mut out = Vec::with_capacity(max_tokens * 4);
-        let mut pos = self.len as i32;
+        let mut pos = self.tokens.len() as i32;
         for step in 0..max_tokens {
+            if !is_current() {
+                break;
+            }
             let tok = match opening.take() {
                 Some(mut first) => first.sample(ctx, batch.n_tokens() - 1),
                 None => sampler.sample(ctx, batch.n_tokens() - 1),
@@ -218,10 +233,17 @@ impl Prompt<'_> {
             batch.clear();
             batch.add(tok, pos, &[0], true).map_err(|e| e.to_string())?;
             pos += 1;
-            ctx.decode(batch).map_err(|e| e.to_string())?;
+            decode(ctx, batch)?;
         }
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
+}
+
+fn decode(ctx: &mut LlamaContext<'_>, batch: &mut LlamaBatch<'_>) -> Result<(), String> {
+    ctx.decode(batch).map_err(|err| {
+        eprintln!("nibrift: local model decode failed ({} tokens): {err}", batch.n_tokens());
+        DECODE_FAILED.into()
+    })
 }
 
 /// Checks that `path` is a readable GGUF model file.
