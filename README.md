@@ -5,7 +5,7 @@
 <h1 align="center">Nibrift</h1>
 
 <p align="center">
-  Private, on-device writing tools for Linux Wayland.<br>
+  Private, on-device writing tools for Linux desktops running Wayland.<br>
   Highlight text to fix spelling and grammar or rewrite it without switching apps.
 </p>
 
@@ -45,26 +45,42 @@ By default, inference runs on the CPU with 2–4 automatically chosen threads. T
 
 ## Install
 
-Nibrift builds from source. You'll need **Rust 1.92+**, a C/C++ toolchain, CMake, clang (for bindgen), `pkg-config`, GTK **4.12+**, Pango **1.56+**, Fontconfig, and the `gtk4-layer-shell` development libraries. Check these versions before building on an older distribution.
+Nibrift is not tied to Arch or Omarchy. You can build it from source on Linux distributions that provide the dependencies below. The desktop integration requires a **Wayland session** (not X11), and [feature support](#desktop-support) varies by compositor.
+
+### 1. Install dependencies
+
+You'll need Git, **Rust 1.92+**, a C/C++ toolchain, CMake, clang (for bindgen), `pkg-config`, and the development packages for GTK **4.12+**, Pango **1.56+**, Fontconfig, and `gtk4-layer-shell`. On distributions with older Rust packages, use an up-to-date Rust toolchain; the system libraries still need to meet the minimum versions.
 
 At runtime, install `wl-clipboard` for selection and clipboard access, `curl` for the optional model download, and `wtype` or `ydotool` for in-place replacement (see [desktop support](#desktop-support)).
 
-On Arch / Omarchy:
+For example, on Arch / Omarchy:
 
 ```sh
-sudo pacman -S --needed base-devel rust cmake clang gtk4 pango fontconfig gtk4-layer-shell wl-clipboard curl wtype
+sudo pacman -S --needed git base-devel rust cmake clang gtk4 pango fontconfig gtk4-layer-shell wl-clipboard curl wtype
 ```
 
-From the repository root:
+On other distributions, install the equivalent packages with your package manager, then follow the same build steps.
+
+### 2. Clone, build, and install
 
 ```sh
+git clone https://github.com/Profit94/nibrift.git
+cd nibrift
 cargo build --release --locked
 install -Dm755 target/release/nibrift ~/.local/bin/nibrift
 install -Dm644 dist/nibrift.desktop ~/.local/share/applications/nibrift.desktop
 install -Dm644 dist/nibrift.svg ~/.local/share/icons/hicolor/scalable/apps/nibrift.svg
 ```
 
-Make sure `~/.local/bin` is on your `PATH`, including in your desktop session for the launcher. Open Nibrift from the launcher or run `nibrift open`. To start it automatically on desktops that use `graphical-session.target`, install the optional systemd user unit:
+### 3. Launch Nibrift
+
+Open **Nibrift** from your app launcher, or run `~/.local/bin/nibrift open`. Make sure `~/.local/bin` is on your `PATH` to use the `nibrift` command and the launcher entry.
+
+Spelling and grammar work immediately. To enable rewrites, download the default model in Settings or run `nibrift download-model`. You can also select a compatible model you already have.
+
+### Optional: start Nibrift at login
+
+On desktops that use `graphical-session.target`, install the systemd user unit from the repository root:
 
 ```sh
 install -Dm644 dist/nibrift.service ~/.config/systemd/user/nibrift.service
@@ -72,7 +88,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now nibrift.service
 ```
 
-The default model is optional. Download it from Settings or run `nibrift download-model` before trying a rewrite. On x86-64, the repository's llama.cpp build configuration enables AVX2 and related CPU features; don't assume the default build will run on older CPUs. For a build tuned to the current machine, use `RUSTFLAGS="-C target-cpu=native" cargo build --release --locked`.
+> **Older x86-64 CPUs:** The default llama.cpp build enables AVX2 and related CPU features. Don't assume it will run on CPUs without AVX2.
 
 ## Settings and shortcuts
 
